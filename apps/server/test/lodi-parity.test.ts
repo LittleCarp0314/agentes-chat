@@ -135,6 +135,7 @@ const LODI_APP_ONLY: Record<string, string> = {
   "POST /api/app/view/secret/decline": AT_THE_SCREEN,
   "POST /api/app/view/connect-ai/key": AT_THE_SCREEN,
   "POST /api/app/view/connect-ai/sign-in": AT_THE_SCREEN,
+  "DELETE /api/app/view/connect-ai/sign-in": AT_THE_SCREEN,
   "POST /api/app/view/connect-ai/sign-in/code": AT_THE_SCREEN,
   "POST /api/app/view/connect/start": AT_THE_SCREEN,
   "POST /api/app/view/connect/complete": AT_THE_SCREEN,

@@ -566,9 +566,15 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
   };
   expect(await codeOf(await page("/connect", { session }))).toEqual([403, "view.not_allowed"]);
 
-  const saved = await page("/connect-ai/key", { session, json: { provider: "openai", apiKey: KEY } });
+  // Both phones save at once, each its own key: one is kept, the other's page ends with nothing saved.
+  const OTHER = `sk-proj-${"FAKEOTHR".repeat(6)}`;
+  const [saved, lost] = await Promise.all([
+    page("/connect-ai/key", { session, json: { provider: "openai", apiKey: KEY } }),
+    page("/connect-ai/key", { session: second.session, json: { provider: "openai", apiKey: OTHER } }),
+  ]);
   const body = await saved.text();
   expect([saved.status, body]).toEqual([200, JSON.stringify({ provider: "openai", keyHint: KEY.slice(-4) })]);
+  expect(await codeOf(lost)).toEqual([404, "view.gone"]);
   expect(await codeOf(await page("/connect-ai/key", { session, json: { provider: "openai", apiKey: KEY } }))).toEqual([
     404,
     "view.gone",
@@ -579,11 +585,11 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
     409,
     "view.done",
   ]);
-  const [credential] = await t.db
+  const credentials = await t.db
     .select()
     .from(schema.providerCredentials)
     .where(and(eq(schema.providerCredentials.orgId, org.orgId), eq(schema.providerCredentials.provider, "openai")));
-  expect(credential?.keyHint).toBe(KEY.slice(-4));
+  expect(credentials.map((c) => c.keyHint)).toEqual([KEY.slice(-4)]);
   const stored = JSON.stringify(
     await Promise.all(
       [schema.messages, schema.agentRunSteps, schema.outbox, schema.auditLog, schema.verifications].map((table) =>
@@ -680,6 +686,9 @@ test("a connect_ai page's plan sign-in: nothing to read or answer before one beg
       headers: { origin: ORIGIN, authorization: `Bearer ${session}` },
     });
   expect(await codeOf(await cancel())).toEqual([403, "view.not_allowed"]);
+  // A sign-in this page never began is no one's to read or give up on here.
+  const unknown = `?loginId=${crypto.randomUUID()}`;
+  expect(await codeOf(await page(`/connect-ai/sign-in${unknown}`, { session }))).toEqual([403, "view.not_allowed"]);
   // Any plan the app signs in: Cursor, a coding plan's key, Gemini. A kind the app has not is refused as there.
   expect((await page("/connect-ai/sign-in", { session, json: { kind: "nope" } })).status).toBe(400);
   const plans = [
@@ -693,6 +702,18 @@ test("a connect_ai page's plan sign-in: nothing to read or answer before one beg
     tries.push((await page("/connect-ai/sign-in", { session, json: plans[i] ?? { kind: "codex" } })).status);
   // No computer can take it here (409), until the eleventh.
   expect(tries).toEqual([...Array(10).fill(409), 429]);
+  // Giving up reaches the computer too: as limited per address as the page's other sends.
+  const cancels: number[] = [];
+  for (let i = 0; i < 31; i++)
+    cancels.push(
+      (
+        await t.app.request("/api/app/view/connect-ai/sign-in", {
+          method: "DELETE",
+          headers: { origin: ORIGIN, authorization: `Bearer ${session}`, "x-forwarded-for": "203.0.113.77" },
+        })
+      ).status,
+    );
+  expect([cancels[0], cancels.at(-1)]).toEqual([403, 429]);
 });
 
 test("an approval page shows the request and takes one decision, as the linked person", async () => {

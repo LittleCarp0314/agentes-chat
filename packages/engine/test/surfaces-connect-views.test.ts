@@ -4,6 +4,7 @@ import { eq, schema } from "@agenteschat/db";
 import type { ModelRequest } from "@agenteschat/providers";
 import {
   addChannelMember,
+  addViewSignIn,
   approvalViewLinks,
   claimLink,
   confirmLink,
@@ -140,6 +141,21 @@ describe("connect pages asked on a surface turn", () => {
       surface: "Example Chat",
       backUrl: "https://chat.example.com/open?text=",
     });
+  });
+
+  test("a connect_ai page keeps every sign-in it began, two begun at once included, the last five", async () => {
+    await start();
+    await link();
+    await fromSurface("conecta uma ia", "in-1");
+    const [delivery] = await list();
+    const { secret } = await open(delivery?.views[0]?.url ?? "");
+    const machineId = crypto.randomUUID();
+    const ids = Array.from({ length: 7 }, () => crypto.randomUUID());
+    await Promise.all(ids.slice(0, 2).map((loginId) => addViewSignIn(f.db, secret, { machineId, loginId })));
+    const both = (await surfaceViewSession(f.db, secret)).signIns?.map((s) => s.loginId);
+    expect([...(both ?? [])].sort()).toEqual(ids.slice(0, 2).sort());
+    for (const loginId of ids.slice(2)) await addViewSignIn(f.db, secret, { machineId, loginId });
+    expect((await surfaceViewSession(f.db, secret)).signIns?.map((s) => s.loginId)).toHaveLength(5);
   });
 
   test("offer_connect_app sends a connect page: the team's for an admin, a member's own otherwise", async () => {

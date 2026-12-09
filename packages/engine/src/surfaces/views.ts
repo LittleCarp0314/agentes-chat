@@ -113,8 +113,8 @@ interface ViewGrant {
   ai?: ConnectAiDraft;
   /** A `connect` view: the app it connects. */
   app?: ConnectDraft;
-  /** A `connect_ai` page's plan sign-in, once begun: the only one the page reads or answers. */
-  signIn?: { machineId: string; loginId: string };
+  /** A `connect_ai` page's plan sign-ins, last begun last: the only ones the page reads or answers. */
+  signIns?: { machineId: string; loginId: string }[];
   /** A `connect_ai` page core offered for a no-AI card: connecting there answers that card (`SURFACE_ANSWER_JOB`). */
   answers?: string;
   /** A `connect` page's mailbox, once its sign-in began: the only one the page may say is connected. */
@@ -1051,7 +1051,25 @@ export async function endSurfaceView(db: Executor, secret: string): Promise<bool
   });
 }
 
-/** Keeps a change to a page's grant (a sign-in it began) on its session, which closes when it would have. */
+/** The sign-ins a page keeps: one begun late, after another was picked, can still be given up on by its own id. */
+const VIEW_SIGN_INS = 5;
+
+/** Adds a sign-in the page began to its session, under the row's lock: two begun at once both stay. */
+export async function addViewSignIn(db: Database, secret: string, signIn: { machineId: string; loginId: string }) {
+  const own = and(eq(verifications.identifier, sessionId(secret)), gt(verifications.expiresAt, new Date()));
+  await db.transaction(async (tx) => {
+    const [row] = await tx.select({ value: verifications.value }).from(verifications).where(own).for("update");
+    const grant = storedGrant(row?.value);
+    if (!grant) return;
+    const signIns = [...(grant.signIns ?? []), signIn].slice(-VIEW_SIGN_INS);
+    await tx
+      .update(verifications)
+      .set({ value: JSON.stringify({ ...grant, signIns }) })
+      .where(own);
+  });
+}
+
+/** Keeps a change to a page's grant (the mailbox its sign-in began) on its session, which closes when it would have. */
 export async function updateViewSession(db: Executor, secret: string, session: SurfaceViewSession): Promise<void> {
   const { expiresAt: _, subject: __, ...grant } = session;
   await db

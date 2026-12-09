@@ -12,6 +12,7 @@ import {
   createDatabaseConnection,
   decideViewApproval,
   declineViewSecret,
+  deleteCredential,
   desktopStatus,
   finishConnectView,
   finishHandoff,
@@ -254,6 +255,12 @@ const ApprovalPage = z
   })
   .openapi("SurfaceViewApproval");
 
+/** Which of the page's sign-ins a call is about: a late answer to one given up on never reads as the next one. */
+const PageLogin = z.object({
+  loginId: z.uuid().optional().openapi({
+    description: "A sign-in this page began (`POST /view/connect-ai/sign-in`); absent: the last one it began.",
+  }),
+});
 const SecretInput = SecretToVaultInput.pick({ value: true, username: true, scope: true }).partial({ scope: true });
 
 const Screen = z
@@ -598,7 +605,11 @@ export function viewRoutes(deps: AppDeps) {
           keyWrappers: [adapters.keyWrapper, ...adapters.legacyKeyWrappers],
         },
       );
-      await finishConnectView({ db, pubsub: adapters.pubsub }, page.secret, page.view, label);
+      // Another page of the link connected while this key was checked: the link takes one, so this new one goes.
+      await finishConnectView({ db, pubsub: adapters.pubsub }, page.secret, page.view, label).catch(async (e) => {
+        if (!row.reused) await deleteCredential(db, userId, orgId, row.id, { release: true }).catch(() => {});
+        throw e;
+      });
       return c.json({ provider, keyHint: row.keyHint }, 200);
     },
   );
@@ -652,12 +663,15 @@ export function viewRoutes(deps: AppDeps) {
       tags,
       ...session,
       summary: "From a connect_ai page: give up on its sign-in (Back, another plan picked); the computer stops it",
-      responses: { ...errors, 204: noContent[204], 404: gone },
+      description: "30 sends per 10 minutes per IP address.",
+      request: { query: PageLogin },
+      responses: { ...errors, 204: noContent[204], 404: gone, 429: errorResponse("Too many tries (`rate_limited`)") },
     }),
     async (c) => {
+      if (await sends(c)) return slowDown(c);
       const page = await pageOf(c, "connect_ai");
       if (!page) return notThis(c);
-      await cancelViewSignIn(hubDeps(), page.view);
+      await cancelViewSignIn(hubDeps(), page.view, c.req.valid("query").loginId);
       return c.body(null, 204);
     },
   );
@@ -669,13 +683,14 @@ export function viewRoutes(deps: AppDeps) {
       tags,
       ...session,
       summary: "From a connect_ai page: Claude's code, sealed in the browser to the computer's key, for its sign-in",
-      request: { body: body(z.object({ box: SecretBox })) },
+      request: { body: body(PageLogin.extend({ box: SecretBox })) },
       responses: { ...errors, 204: noContent[204], 404: gone },
     }),
     async (c) => {
       const page = await pageOf(c, "connect_ai");
       if (!page) return notThis(c);
-      await viewSignInCode(hubDeps(), page.view, c.req.valid("json").box);
+      const { box, loginId } = c.req.valid("json");
+      await viewSignInCode(hubDeps(), page.view, box, loginId);
       return c.body(null, 204);
     },
   );
@@ -689,6 +704,7 @@ export function viewRoutes(deps: AppDeps) {
       summary: "Where the page's sign-in is; once done, the agents offered think with it and the page closes",
       description:
         "Once `done`: each agent offered is moved onto the new account as `PUT …/agents/{agentId}/brain` would, with the person's own rights (`moved`, `notMoved`: their ids), and the right hand says in the outside chat that it is connected.",
+      request: { query: PageLogin },
       responses: {
         ...errors,
         200: json(
@@ -700,7 +716,7 @@ export function viewRoutes(deps: AppDeps) {
     async (c) => {
       const page = await pageOf(c, "connect_ai");
       if (!page) return notThis(c);
-      return c.json(await viewSignInStatus(hubDeps(), page.secret, page.view), 200);
+      return c.json(await viewSignInStatus(hubDeps(), page.secret, page.view, c.req.valid("query").loginId), 200);
     },
   );
 

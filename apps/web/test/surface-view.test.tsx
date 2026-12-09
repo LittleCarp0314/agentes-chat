@@ -21,6 +21,7 @@ import {
   SECRET_FOR_VAULT,
   screenOf,
   TASK,
+  VIEW_COMPUTER,
   VIEW_TOKEN,
   viewOf,
   viewState,
@@ -669,6 +670,39 @@ test("a connect_ai page signs in to ChatGPT through the app's steps, and closes 
   expect(screen().getByRole("heading", { level: 1, name: "AI connected" })).toBeTruthy();
 });
 
+test("a connect_ai page whose sign-in ends with the page, as another phone connected, says it was done", async () => {
+  const { state, app } = await connectAiPage({ what: "chatgpt", canKey: false, agents: [] });
+  await withTab(() => click(screen().getByRole("button", { name: "Sign in with ChatGPT" })));
+  expect(text()).toContain("ABCD-1234");
+  if (state.view) Object.assign(state.view, { ended: true, done: true });
+  // Only the sign-in's own read learns the page ended.
+  await act(async () => {
+    await app.services.queryClient.refetchQueries({ predicate: (q) => q.queryKey.includes("account-login") });
+  });
+  await settle(8);
+  expect(calls(state, "views.signInStatus").at(-1)).toEqual(["login-view"]);
+  expect(screen().getByRole("heading", { name: "This was already done here" })).toBeTruthy();
+});
+
+test("a connect_ai page on a computer where someone else adds the accounts offers no sign-in there", async () => {
+  await connectAiPage({ what: "chatgpt", canKey: false, computer: { ...VIEW_COMPUTER, canAdd: false } });
+  expect(screen().queryByRole("button", { name: "Sign in with ChatGPT" })).toBeNull();
+});
+
+test("a page that can't reopen for lack of network says it didn't load and tries again", async () => {
+  const { state, app } = await open(viewState("board"), { path: "/v/board" });
+  if (state.view) Object.assign(state.view, { ended: true, openFails: new TypeError("Failed to fetch") });
+  await act(async () => {
+    await app.services.queryClient.refetchQueries({ queryKey: ["surface-view", "data"] });
+  });
+  await settle(8);
+  expect(screen().getByRole("heading", { name: "This page didn't load" })).toBeTruthy();
+  if (state.view) Object.assign(state.view, { ended: false, openFails: undefined });
+  await click(screen().getByRole("button", { name: "Try again" }));
+  await settle(8);
+  expect(screen().getByRole("heading", { level: 1, name: "Tasks" })).toBeTruthy();
+});
+
 test("a connect_ai page signs in to Cursor, and with a coding plan's key, as the app does", async () => {
   const { state } = await connectAiPage({ canKey: false });
   const rows = await openAiSelect(document.body, "Plan" as "Plano");
@@ -678,7 +712,7 @@ test("a connect_ai page signs in to Cursor, and with a coding plan's key, as the
   // Another plan picked: the sign-in begun is stopped on the computer.
   const again = await openAiSelect(document.body, "Plan" as "Plano");
   await click(again.find((o) => o.textContent?.startsWith("GLM")) as Element);
-  expect(calls(state, "views.cancelSignIn")).toHaveLength(1);
+  expect(calls(state, "views.cancelSignIn")).toEqual([["login-view"]]);
   // Its key goes sealed to the workspace's computer: the sign-in begins as the app's does, for that plan.
   expect(text()).toContain("The key goes encrypted to Acme's computer and stays only there.");
   await typeIn(document.querySelector("input[type=password]") as HTMLInputElement, "zai-test-FAKE-0123456789abcdef");

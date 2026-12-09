@@ -112,27 +112,41 @@ export function ViewPage({ task, paid = false, slug }: { task?: string; paid?: b
   const linkToken = opened.data?.token ?? null;
   const api = useMemo(() => (session ? viewApiOf(views, session) : null), [views, session]);
   const reopening = useRef(false);
+  /** Opening the link again failed on the way (no network): the link may still stand, so it is tried again. */
+  const [stuck, setStuck] = useState(false);
+  const reopen = useCallback(
+    (link: string) => {
+      if (reopening.current) return;
+      reopening.current = true;
+      setStuck(false);
+      views.open(link).then(
+        (again) => {
+          reopening.current = false;
+          keep(again.session, link);
+          qc.setQueryData<Opened>(["surface-view", "open", token], { ...again, token: link });
+          // What the ended session read goes: the view, keyed by the new session, reads it again.
+          qc.removeQueries({ queryKey: ["surface-view", "data"] });
+          setChanged(null);
+        },
+        (e: unknown) => {
+          reopening.current = false;
+          const end = viewEnd(e, true);
+          if (end) setEnded(end);
+          else setStuck(true);
+        },
+      );
+    },
+    [views, qc, token],
+  );
   const failed = useCallback(
     (error: unknown) => {
       const end = viewEnd(error, true);
       if (end !== "closed" || !linkToken) return end && setEnded(end);
       // The link may still stand while this page's session ended: another page of it did what it is for, or newer
       // opens pushed this one out. Opening the link again says which, and goes on with a new session if it can.
-      if (reopening.current) return;
-      reopening.current = true;
-      views.open(linkToken).then(
-        (again) => {
-          reopening.current = false;
-          keep(again.session, linkToken);
-          qc.setQueryData<Opened>(["surface-view", "open", token], { ...again, token: linkToken });
-          // What the ended session read goes: the view, keyed by the new session, reads it again.
-          qc.removeQueries({ queryKey: ["surface-view", "data"] });
-          setChanged(null);
-        },
-        (e: unknown) => setEnded(viewEnd(e, true) ?? "closed"),
-      );
+      reopen(linkToken);
     },
-    [linkToken, views, qc, token],
+    [linkToken, reopen],
   );
 
   const locale = view?.locale;
@@ -162,10 +176,11 @@ export function ViewPage({ task, paid = false, slug }: { task?: string; paid?: b
   // Back from paying in a tab that no longer holds its page: the payment still counts.
   if (end && paid) return <Said title={t("surface.view.plan.paidNoSession")} />;
   if (end) return <Ended end={end} surface={view?.surface ?? ""} />;
-  if (opened.isError) {
+  if (opened.isError || stuck) {
+    const retry = () => (stuck && linkToken ? reopen(linkToken) : void opened.refetch());
     return (
       <Said title={t("surface.view.failed.title")}>
-        <Button variant="primary" size="lg" block onClick={() => void opened.refetch()}>
+        <Button variant="primary" size="lg" block onClick={retry}>
           {t("common.retry")}
         </Button>
       </Said>

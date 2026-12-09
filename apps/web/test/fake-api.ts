@@ -2038,16 +2038,16 @@ export function createFakeHttpApi(state: FakeState): Omit<HttpApi, FakedParts> {
             expiresAt: new Date(NOW.getTime() + 600_000).toISOString(),
           };
         },
-        cancelSignIn: async (session) => {
-          log("views.cancelSignIn");
+        cancelSignIn: async (session, loginId) => {
+          log("views.cancelSignIn", loginId);
           page(session);
         },
-        sendSignInCode: async (session) => {
-          log("views.sendSignInCode");
+        sendSignInCode: async (session, loginId) => {
+          log("views.sendSignInCode", loginId);
           page(session);
         },
-        signInStatus: async (session) => {
-          log("views.signInStatus");
+        signInStatus: async (session, loginId) => {
+          log("views.signInStatus", loginId);
           const v = page(session);
           signInReads += 1;
           if (signInReads < 2) return { state: "waiting" };

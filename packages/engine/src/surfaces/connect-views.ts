@@ -19,7 +19,7 @@ import { requireChangePermission } from "../organizations";
 import { enqueue } from "../outbox";
 import { surfaceOn } from "./config";
 import { SURFACE_ANSWER_JOB, tellSurfaceConnected } from "./deliveries";
-import { endSurfaceView, type SurfaceViewSession, updateViewSession, viewGone } from "./views";
+import { addViewSignIn, endSurfaceView, type SurfaceViewSession, viewGone } from "./views";
 
 /**
  * What the `connect_ai`, `connect` and `approval` pages of the outside chat (ADR 0187 §12) do, each as the linked person
@@ -118,25 +118,33 @@ export async function beginViewSignIn(
     undefined,
     input.provider,
   );
-  await updateViewSession(deps.db, secret, { ...session, signIn: { machineId, loginId: login.loginId } });
+  await addViewSignIn(deps.db, secret, { machineId, loginId: login.loginId });
   return login;
 }
 
-const signInOf = (session: SurfaceViewSession) => {
-  if (session.kind !== "connect_ai" || !session.signIn) throw notAllowed();
-  return session.signIn;
+/** One of the page's sign-ins, by its id; absent, the last one begun. */
+const signInOf = (session: SurfaceViewSession, loginId?: string) => {
+  const signIns = session.kind === "connect_ai" ? (session.signIns ?? []) : [];
+  const signIn = loginId ? signIns.find((s) => s.loginId === loginId) : signIns.at(-1);
+  if (!signIn) throw notAllowed();
+  return signIn;
 };
 
-/** Gives up on the page's sign-in (Back, another plan picked): the computer stops it. */
-export async function cancelViewSignIn(deps: MachineAccountHubDeps, session: SurfaceViewSession) {
-  const { machineId, loginId } = signInOf(session);
-  await cancelAccountLogin(deps, session.userId, session.orgId, machineId, loginId);
+/** Gives up on one of the page's sign-ins (Back, another plan picked): the computer stops it. */
+export async function cancelViewSignIn(deps: MachineAccountHubDeps, session: SurfaceViewSession, loginId?: string) {
+  const { machineId, loginId: id } = signInOf(session, loginId);
+  await cancelAccountLogin(deps, session.userId, session.orgId, machineId, id);
 }
 
-/** Claude's code, sealed in the browser to the computer's key, for the page's sign-in. */
-export async function viewSignInCode(deps: MachineAccountHubDeps, session: SurfaceViewSession, box: unknown) {
-  const { machineId, loginId } = signInOf(session);
-  await sendAccountLoginCode(deps, session.userId, session.orgId, machineId, loginId, box);
+/** Claude's code, sealed in the browser to the computer's key, for one of the page's sign-ins. */
+export async function viewSignInCode(
+  deps: MachineAccountHubDeps,
+  session: SurfaceViewSession,
+  box: unknown,
+  loginId?: string,
+) {
+  const { machineId, loginId: id } = signInOf(session, loginId);
+  await sendAccountLoginCode(deps, session.userId, session.orgId, machineId, id, box);
 }
 
 export interface ViewSignInStatus extends AccountLoginStatus {
@@ -153,9 +161,10 @@ export async function viewSignInStatus(
   deps: MachineAccountHubDeps,
   secret: string,
   session: SurfaceViewSession,
+  loginId?: string,
 ): Promise<ViewSignInStatus> {
-  const { machineId, loginId } = signInOf(session);
-  const status = await accountLoginStatus(deps, session.userId, session.orgId, machineId, loginId);
+  const { machineId, loginId: id } = signInOf(session, loginId);
+  const status = await accountLoginStatus(deps, session.userId, session.orgId, machineId, id);
   const account = status.state === "done" ? status.account : undefined;
   if (!account) return status;
   const moved: string[] = [];

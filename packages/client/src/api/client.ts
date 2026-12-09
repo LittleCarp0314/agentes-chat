@@ -653,11 +653,11 @@ export interface ApiClient {
     saveKey(session: string, input: { provider: ProviderId; apiKey: string }): Promise<{ keyHint: string }>;
     /** Begins a plan's sign-in on the workspace's computer. `view.no_computer` (409) where there is none. */
     beginSignIn(session: string, input: ViewSignIn): Promise<AccountLoginStart>;
-    /** Gives up on the page's sign-in: the computer stops it. */
-    cancelSignIn(session: string): Promise<void>;
-    sendSignInCode(session: string, box: SecretBox): Promise<void>;
+    /** Gives up on one of the page's sign-ins (by the id `beginSignIn` gave): the computer stops it. */
+    cancelSignIn(session: string, loginId: string): Promise<void>;
+    sendSignInCode(session: string, loginId: string, box: SecretBox): Promise<void>;
     /** Once `done`, the agents offered think with it and the page ends. */
-    signInStatus(session: string): Promise<ViewSignInStatus>;
+    signInStatus(session: string, loginId: string): Promise<ViewSignInStatus>;
     connect(session: string): Promise<ViewConnect>;
     /** The app's own sign-in to open in this tab; `connected` when it needed none (the page ends). */
     startConnect(session: string): Promise<{ url: string | null; connected: boolean }>;

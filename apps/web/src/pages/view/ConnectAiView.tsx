@@ -1,5 +1,5 @@
 import type { AiComputer } from "@agenteschat/client";
-import { ApiError } from "@agenteschat/client";
+import { ApiError, useHealth } from "@agenteschat/client";
 import { CUSTOM_PROVIDER } from "@agenteschat/client/lib/endpoints";
 import { errorText, keyRefusal } from "@agenteschat/client/lib/errors";
 import {
@@ -113,23 +113,28 @@ function ConnectAiForm({
   };
   // The page's one computer, read by the app's own gate: what can sign in there, and what doesn't run on its system.
   const { computer } = data;
+  const edition = useHealth().data?.edition ?? null;
   const computers = useMemo(() => (computer ? [{ ...computer, mine: false } as AiComputer] : []), [computer]);
-  const gateOf = (c: PlanChoice) =>
-    planGateWithoutAgent({ choice: c, edition: "selfhost", setup: null, computers }).gate;
-  const host = useMemo<SignInHost>(
-    () => ({
+  const gateOf = (c: PlanChoice) => planGateWithoutAgent({ choice: c, edition, setup: null, computers }).gate;
+  const host = useMemo<SignInHost>(() => {
+    // The page ended (another phone connected, newer opens pushed it out): it says so, not "the sign-in didn't finish".
+    const ends = <T,>(call: Promise<T>) =>
+      call.catch((error: unknown) => {
+        if (pageEnded(error)) onError(error);
+        throw error;
+      });
+    return {
       orgId,
       os: computer?.os ?? null,
       machines: {
         beginAccountLogin: (_org, _machine, kind, options) =>
-          api.beginSignIn({ kind, ...(options?.provider ? { provider: options.provider } : {}) }),
-        cancelAccountLogin: () => api.cancelSignIn(),
-        sendAccountCode: (_org, _machine, _login, box) => api.sendSignInCode(box),
-        accountLogin: () => api.signInStatus(),
+          ends(api.beginSignIn({ kind, ...(options?.provider ? { provider: options.provider } : {}) })),
+        cancelAccountLogin: (_org, _machine, login) => ends(api.cancelSignIn(login)),
+        sendAccountCode: (_org, _machine, login, box) => ends(api.sendSignInCode(login, box)),
+        accountLogin: (_org, _machine, login) => ends(api.signInStatus(login)),
       },
-    }),
-    [api, orgId, computer?.os],
-  );
+    };
+  }, [api, orgId, computer?.os, onError]);
 
   const lead = data.agents.length
     ? t("surface.view.connectAi.forAgents", { agents: data.agents.join(", ") })
@@ -152,7 +157,7 @@ function ConnectAiForm({
         title={planTitle(t, plan)}
         sub={planTiers(t, plan)}
       />
-      {computer && gate && (gate.state === "ready" || gate.state === "locked") ? (
+      {computer && gate?.state === "ready" ? (
         <AddAccount
           key={plan}
           machineId={computer.machineId}
@@ -163,9 +168,11 @@ function ConnectAiForm({
           onAdded={onDone}
         />
       ) : (
-        <SettingNote icon="alert">
-          {gate && dimmedLine(t, gate, { edition: "selfhost", kind: kindOf(plan), computer: computer?.name ?? "" })}
-        </SettingNote>
+        gate?.state !== "loading" && (
+          <SettingNote icon="alert">
+            {gate && dimmedLine(t, gate, { edition, kind: kindOf(plan), computer: computer?.name ?? "" })}
+          </SettingNote>
+        )
       )}
     </Card>
   );
