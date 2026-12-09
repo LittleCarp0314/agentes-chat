@@ -197,16 +197,37 @@ describe("connect pages asked on a surface turn", () => {
     await link();
     await fromSurface("conecta uma ia", "in-1");
     const [delivery] = await list();
-    const page = await open(delivery?.views[0]?.url ?? "");
+    const url = delivery?.views[0]?.url ?? "";
+    expect(url).toMatch(/\/v\/connect-ai#t=/);
+    // Opened on a phone, reloaded, and again on a computer: each a page of its own.
+    const page = await open(url);
+    const reloaded = await open(url);
+    const other = await open(url);
     await f.db.delete(surfaceDeliveries);
     await finishConnectView({ db: f.db, pubsub: f.pubsub }, page.secret, page.view, "Claude");
-    expect(await codeOf(surfaceViewSession(f.db, page.secret))).toBe("view.gone");
-    expect(await codeOf(finishConnectView({ db: f.db }, page.secret, page.view, "Claude"))).toBe("view.gone");
+    // Done on one, every page of the link ends, and the link says it was done.
+    for (const p of [page, reloaded, other]) expect(await codeOf(surfaceViewSession(f.db, p.secret))).toBe("view.gone");
+    expect(await codeOf(openSurfaceView(f.db, tokenOf(url)))).toBe("view.done");
+    expect(await codeOf(finishConnectView({ db: f.db }, other.secret, other.view, "Claude"))).toBe("view.gone");
     await drainOutbox(f.db, f.handlers);
     const told = await list();
     expect(told.map((d) => d.text)).toEqual([
       "Claude está conectado. Nada do que você digitou lá passou por esta conversa.",
     ]);
+  });
+
+  test("two pages of one link finishing at once: only one does", async () => {
+    await start();
+    await link();
+    await fromSurface("conecta uma ia", "in-1");
+    const [delivery] = await list();
+    const url = delivery?.views[0]?.url ?? "";
+    const a = await open(url);
+    const b = await open(url);
+    const ends = await Promise.all(
+      [a, b].map((p) => codeOf(finishConnectView({ db: f.db }, p.secret, p.view, "Claude"))),
+    );
+    expect(ends.sort()).toEqual(["ok", "view.gone"]);
   });
 });
 

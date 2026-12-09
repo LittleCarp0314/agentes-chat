@@ -7534,13 +7534,20 @@ export function useMoveAccountInOrder(orgId: string) {
  * ADR 0041 §2: a sign-in on the computer, asked every 2 s until it ends (done, failed or expired), through failed
  * reads too (`loginRead` says how long they may last).
  */
-export const useAccountLogin = (orgId: string, machineId: string, loginId: string | null) => {
+export const useAccountLogin = (
+  orgId: string,
+  machineId: string,
+  loginId: string | null,
+  /** Where the sign-in is read instead of the app's own routes (a page opened from the outside chat). */
+  machines?: Pick<ApiClient["machines"], "accountLogin">,
+) => {
   const api = useApi();
+  const calls = machines ?? api.machines;
   return useQuery({
     queryKey: keys.accountLogin(orgId, machineId, loginId ?? ""),
     queryFn: async ({ client, queryKey }) => {
       try {
-        return await api.machines.accountLogin(orgId, machineId, loginId ?? "");
+        return await calls.accountLogin(orgId, machineId, loginId ?? "");
       } catch (error) {
         if (!loginReadPasses(error)) throw error;
         // The read before this one failed too: the run goes on from its first.

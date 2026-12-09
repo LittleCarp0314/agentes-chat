@@ -20,7 +20,7 @@ import type {
   ViewScreen,
   ViewSecret,
   ViewSecretValue,
-  ViewSignInKind,
+  ViewSignIn,
   ViewSignInStatus,
   ViewTask,
 } from "../lib/surface-view";
@@ -619,9 +619,10 @@ export interface ApiClient {
     undoEmailChange(token: string): Promise<{ email: string }>;
   };
   /**
-   * A page opened from a link in an outside chat (ADR 0187 §12). No sign-in: `open` trades the link's token, once,
-   * for the `session` every other call carries. `view.gone` (404) once the link or the page ran out, or its person
-   * lost what it shows; `view.opened` (409) for a link traded before; `view.not_allowed` (403) for another view's read.
+   * A page opened from a link in an outside chat (ADR 0187 §12). No sign-in: `open` trades the link's token, again
+   * while it lasts, for the `session` every other call carries. `view.gone` (404) once the link or the page ran out,
+   * or its person lost what it shows; `view.done` (409) once a page of the link did what it is for;
+   * `view.not_allowed` (403) for another view's read.
    */
   views: {
     open(token: string): Promise<{ session: string; view: SurfaceView }>;
@@ -636,7 +637,7 @@ export interface ApiClient {
     done(session: string): Promise<{ handoff: BrowserHandoff | null }>;
     plan(session: string): Promise<ViewPlan>;
     /**
-     * A plan view's link to the billing service, which sends the person back to `/v`. `billing.off` (404) with no
+     * A plan view's link to the billing service, which sends the person back to `/v` (the page goes on to `/v/plan`). `billing.off` (404) with no
      * billing service, `billing.not_held` (409) once the workspace has its plan.
      */
     billingLink(session: string): Promise<{ url: string }>;
@@ -651,7 +652,9 @@ export interface ApiClient {
     /** Adds the workspace's API key, checked with its provider first, and ends the page. */
     saveKey(session: string, input: { provider: ProviderId; apiKey: string }): Promise<{ keyHint: string }>;
     /** Begins a plan's sign-in on the workspace's computer. `view.no_computer` (409) where there is none. */
-    beginSignIn(session: string, kind: ViewSignInKind): Promise<AccountLoginStart>;
+    beginSignIn(session: string, input: ViewSignIn): Promise<AccountLoginStart>;
+    /** Gives up on the page's sign-in: the computer stops it. */
+    cancelSignIn(session: string): Promise<void>;
     sendSignInCode(session: string, box: SecretBox): Promise<void>;
     /** Once `done`, the agents offered think with it and the page ends. */
     signInStatus(session: string): Promise<ViewSignInStatus>;

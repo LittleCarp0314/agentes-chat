@@ -636,7 +636,7 @@ export function ExistingThinks({ agent, used }: { agent: PlanAgent; used: Existi
  * A panel's head: the option's mark, its name with what it covers under it (the name's capitals at the mark's top),
  * and (aside) for whom.
  */
-function PanelHead({
+export function PanelHead({
   lead,
   title,
   sub,

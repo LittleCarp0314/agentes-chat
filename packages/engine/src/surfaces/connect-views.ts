@@ -1,7 +1,7 @@
 import type { PubSub } from "@agenteschat/adapters";
 import { and, asc, type Database, eq, inArray, isNull, schema } from "@agenteschat/db";
 import { decideApproval } from "../approvals";
-import { setAgentBrain } from "../brain-settings";
+import { type AiComputer, listAiAccounts, setAgentBrain } from "../brain-settings";
 import type { MemoryJudging } from "../context/items";
 import { ConflictError, ForbiddenError } from "../errors";
 import { publishAgentsChanged } from "../events";
@@ -10,6 +10,7 @@ import {
   type AccountLoginView,
   accountLoginStatus,
   beginAccountLogin,
+  cancelAccountLogin,
   type MachineAccountHubDeps,
   sendAccountLoginCode,
 } from "../machine-accounts";
@@ -28,10 +29,6 @@ import { endSurfaceView, type SurfaceViewSession, updateViewSession, viewGone } 
  */
 
 const notAllowed = () => new ForbiddenError("This page takes no such answer", "view.not_allowed");
-
-/** The plans a `connect_ai` page signs in: Claude's and ChatGPT's, through their CLIs on the computer. */
-export const VIEW_SIGN_IN_KINDS = ["claude_code", "codex"] as const;
-export type ViewSignInKind = (typeof VIEW_SIGN_IN_KINDS)[number];
 
 /**
  * Ends the page's session and says in the chat what it connected, then answers the message a no-AI card kept when
@@ -80,19 +77,47 @@ export async function signInMachine(
 }
 
 /**
- * Begins a plan's sign-in on the computer, as `POST …/account-logins` would for the person: the account is theirs.
- * The page keeps reading and answering that sign-in alone.
+ * The computer a plan signs in on, as the app's "Contas de IA" lists it (`listAiAccounts`): what can think there and
+ * why not, so the page's picker reads as the app's. Null when there is none.
+ */
+export async function signInComputer(
+  db: Database,
+  session: SurfaceViewSession,
+): Promise<Pick<AiComputer, "machineId" | "name" | "os" | "online" | "keys" | "canAdd" | "brains" | "off"> | null> {
+  const machineId = await signInMachine(db, session);
+  if (!machineId) return null;
+  const { computers } = await listAiAccounts({ db }, session.userId, session.orgId);
+  const row = computers.find((c) => c.machineId === machineId);
+  if (!row) return null;
+  const { machineId: id, name, os, online, keys, canAdd, brains, off } = row;
+  return { machineId: id, name, os, online, keys, canAdd, brains, off };
+}
+
+/**
+ * Begins a plan's sign-in on the computer, as `POST …/account-logins` would for the person: the account is theirs,
+ * any plan the app signs in (`provider`: a coding plan's or Cursor's key, Gemini Enterprise), never another account's
+ * sign-in again. The page keeps reading and answering that sign-in alone.
  */
 export async function beginViewSignIn(
   deps: MachineAccountHubDeps,
   secret: string,
   session: SurfaceViewSession,
-  kind: ViewSignInKind,
+  input: { kind: unknown; provider?: string },
 ): Promise<AccountLoginView> {
   if (session.kind !== "connect_ai") throw notAllowed();
   const machineId = await signInMachine(deps.db, session);
   if (!machineId) throw new ConflictError("No computer here can sign in to a plan yet", "view.no_computer");
-  const login = await beginAccountLogin(deps, session.userId, session.orgId, machineId, kind);
+  const { userId, orgId } = session;
+  const login = await beginAccountLogin(
+    deps,
+    userId,
+    orgId,
+    machineId,
+    input.kind,
+    undefined,
+    undefined,
+    input.provider,
+  );
   await updateViewSession(deps.db, secret, { ...session, signIn: { machineId, loginId: login.loginId } });
   return login;
 }
@@ -101,6 +126,12 @@ const signInOf = (session: SurfaceViewSession) => {
   if (session.kind !== "connect_ai" || !session.signIn) throw notAllowed();
   return session.signIn;
 };
+
+/** Gives up on the page's sign-in (Back, another plan picked): the computer stops it. */
+export async function cancelViewSignIn(deps: MachineAccountHubDeps, session: SurfaceViewSession) {
+  const { machineId, loginId } = signInOf(session);
+  await cancelAccountLogin(deps, session.userId, session.orgId, machineId, loginId);
+}
 
 /** Claude's code, sealed in the browser to the computer's key, for the page's sign-in. */
 export async function viewSignInCode(deps: MachineAccountHubDeps, session: SurfaceViewSession, box: unknown) {

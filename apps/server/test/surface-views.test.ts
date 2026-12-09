@@ -169,7 +169,7 @@ test("a reply the right hand sent a page with carries `views`; any other has no 
   const [delivery] = await ask("mostra o quadro");
   expect(delivery?.text).toBe("Aqui está.");
   expect(delivery?.views?.map((v) => [v.kind, v.title])).toEqual([["board", "Tarefas"]]);
-  expect(delivery?.views?.[0]?.url).toMatch(/^http:\/\/localhost:3000\/v#t=[A-Za-z0-9_-]{40,}$/);
+  expect(delivery?.views?.[0]?.url).toMatch(/^http:\/\/localhost:3000\/v\/board#t=[A-Za-z0-9_-]{40,}$/);
 });
 
 test("the token is traded by a post from our own page, again while it lasts: no cookie, nothing kept, and a plain fetch opens nothing", async () => {
@@ -369,7 +369,10 @@ test("on a billing hold the chat's card carries the plan view with plans=true, a
     const res = await page("/open", { json: { token: tokenOf(card?.views?.[0]?.url) } });
     const { session, view } = (await res.json()) as { session: string; view: Record<string, unknown> };
     expect(view).toMatchObject({ kind: "plan", title: "Plano de Acme", orgName: "Acme", agentId: null, taskId: null });
-    expect(Date.parse(String(view.expiresAt)) - Date.now()).toBeLessThanOrEqual(30 * 60_000);
+    expect(card?.views?.[0]?.url).toMatch(/\/v\/plan#t=/);
+    // It opens again while it lasts, 48 hours: a reload, another tab, another phone.
+    expect(Date.parse(String(view.expiresAt)) - Date.now()).toBeGreaterThan(47 * 60 * 60_000);
+    expect((await page("/open", { json: { token: tokenOf(card?.views?.[0]?.url) } })).status).toBe(200);
     expect(await (await page("/plan", { session })).json()).toEqual({
       orgName: "Acme",
       held: true,
@@ -464,7 +467,8 @@ test("a secret's page: listed only with secrets=true, saved once to the Vault, a
   const res = await page("/open", { json: { token: tokenOf(deliveries[0]?.views?.[0]?.url) } });
   const { session, view } = (await res.json()) as { session: string; view: { kind: string; closesInMs: number } };
   expect(view.kind).toBe("secret");
-  expect(view.closesInMs).toBeLessThanOrEqual(10 * 60_000);
+  // Until it is saved, or 48 hours.
+  expect(view.closesInMs).toBeGreaterThan(47 * 60 * 60_000);
 
   const read = (await (await page("/secret", { session })).json()) as Record<string, unknown>;
   expect(read).toMatchObject({
@@ -551,9 +555,15 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
     what: "api_key",
     provider: "openai",
     canKey: true,
+    // The computer an earlier test paired: where a plan signs in, as "Contas de IA" lists it.
+    computer: { name: "MacBook", os: "linux", machineId: expect.any(String), brains: expect.any(Object) },
     surface: "Example Chat",
   });
   expect(await codeOf(await page("/secret", { session }))).toEqual([403, "view.not_allowed"]);
+  // Opened again on another phone: a page of its own, which ends with the first one's key.
+  const second = (await (await page("/open", { json: { token: tokenOf(delivery?.views?.[0]?.url) } })).json()) as {
+    session: string;
+  };
   expect(await codeOf(await page("/connect", { session }))).toEqual([403, "view.not_allowed"]);
 
   const saved = await page("/connect-ai/key", { session, json: { provider: "openai", apiKey: KEY } });
@@ -562,6 +572,12 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
   expect(await codeOf(await page("/connect-ai/key", { session, json: { provider: "openai", apiKey: KEY } }))).toEqual([
     404,
     "view.gone",
+  ]);
+  expect(await codeOf(await page("/connect-ai", { session: second.session }))).toEqual([404, "view.gone"]);
+  // The link says it was done, not that it ran out.
+  expect(await codeOf(await page("/open", { json: { token: tokenOf(delivery?.views?.[0]?.url) } }))).toEqual([
+    409,
+    "view.done",
   ]);
   const [credential] = await t.db
     .select()
@@ -583,7 +599,7 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
   await bridge("/deliveries/taken", { json: { sent: after.map((d) => d.id), unsent: [] } });
 });
 
-test("a connect page: the provider's return lands on /v with what it sent, finished only by the page that started it", async () => {
+test("a connect page: the provider's return lands on /v/connect with what it sent, finished only by the page that started it", async () => {
   const [delivery] = await askPages("conecta o linear");
   expect(delivery?.views?.map((v) => v.kind)).toEqual(["connect"]);
   const res = await page("/open", { json: { token: tokenOf(delivery?.views?.[0]?.url) } });
@@ -643,9 +659,9 @@ test("a connect page: the provider's return lands on /v with what it sent, finis
   // The provider's return: the code goes to the page in the fragment, which reaches no server.
   const back = await t.app.request(`/api/app/connectors/oauth/callback?state=${state}&code=c0de%2Fx`);
   expect(back.status).toBe(302);
-  expect(back.headers.get("location")).toBe(`http://localhost:3000/v#oauth_state=${state}&oauth_code=c0de%2Fx`);
+  expect(back.headers.get("location")).toBe(`http://localhost:3000/v/connect#oauth_state=${state}&oauth_code=c0de%2Fx`);
   const refused = await t.app.request(`/api/app/connectors/oauth/callback?state=${state}&error=access_denied`);
-  expect(refused.headers.get("location")).toBe("http://localhost:3000/v#oauth_error=access_denied");
+  expect(refused.headers.get("location")).toBe("http://localhost:3000/v/connect#oauth_error=access_denied");
 });
 
 test("a connect_ai page's plan sign-in: nothing to read or answer before one begins, and as many as the app allows", async () => {
@@ -658,10 +674,23 @@ test("a connect_ai page's plan sign-in: nothing to read or answer before one beg
     403,
     "view.not_allowed",
   ]);
+  const cancel = () =>
+    t.app.request("/api/app/view/connect-ai/sign-in", {
+      method: "DELETE",
+      headers: { origin: ORIGIN, authorization: `Bearer ${session}` },
+    });
+  expect(await codeOf(await cancel())).toEqual([403, "view.not_allowed"]);
+  // Any plan the app signs in: Cursor, a coding plan's key, Gemini. A kind the app has not is refused as there.
+  expect((await page("/connect-ai/sign-in", { session, json: { kind: "nope" } })).status).toBe(400);
+  const plans = [
+    { kind: "cursor" },
+    { kind: "claude_code", provider: "zai" },
+    { kind: "antigravity", provider: "enterprise" },
+  ];
   // Each try starts the provider's CLI on a computer: the same 10 per person the app allows.
   const tries: number[] = [];
   for (let i = 0; i < 11; i++)
-    tries.push((await page("/connect-ai/sign-in", { session, json: { kind: "codex" } })).status);
+    tries.push((await page("/connect-ai/sign-in", { session, json: plans[i] ?? { kind: "codex" } })).status);
   // No computer can take it here (409), until the eleventh.
   expect(tries).toEqual([...Array(10).fill(409), 429]);
 });

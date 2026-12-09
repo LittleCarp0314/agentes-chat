@@ -2,11 +2,13 @@ import type { HttpApi } from "../api/client";
 import { ApiError } from "../api/http";
 import type {
   AccountLoginStatus,
+  AiComputer,
   Approval,
   DesktopStatus,
   IssueActivity,
   IssuePriority,
   IssueStatus,
+  MachineAccountKind,
   SecretBox,
   SecretRequest,
 } from "../api/types";
@@ -18,6 +20,9 @@ import type { ProviderId } from "./providers";
  */
 
 export type SurfaceViewKind = "screen" | "board" | "task" | "plan" | "secret" | "connect_ai" | "connect" | "approval";
+
+/** A view's page path segment (`/v/connect-ai`), as the server mints its links (`viewPath`). */
+export const viewSlug = (kind: SurfaceViewKind) => kind.replaceAll("_", "-");
 
 /** A view a reply sent a link to on the outside chat, as the message keeps it (`meta.views`): what it opens there. */
 export interface SurfaceViewRef {
@@ -158,12 +163,22 @@ export interface ViewConnectAi {
   canKey: boolean;
   /** The agents that think with a plan once signed in, by name. */
   agents: string[];
+  /** The computer a plan signs in on, as "Contas de IA" lists it; null where there is none. */
+  computer: ViewComputer | null;
   surface: string;
   backUrl: string;
 }
 
-/** The plans a `connect_ai` page signs in. */
-export type ViewSignInKind = "claude_code" | "codex";
+export type ViewComputer = Pick<
+  AiComputer,
+  "machineId" | "name" | "os" | "online" | "keys" | "canAdd" | "brains" | "off"
+>;
+
+/** A plan's sign-in a `connect_ai` page begins: any the app signs in, `provider` as `beginAccountLogin` takes it. */
+export interface ViewSignIn {
+  kind: MachineAccountKind;
+  provider?: string;
+}
 
 /** A `connect_ai` page's sign-in, once done: the agents offered that think with it now, and those it couldn't move. */
 export type ViewSignInStatus = AccountLoginStatus & { moved?: string[]; notMoved?: string[] };
@@ -195,13 +210,16 @@ export interface ViewScreen {
   status: DesktopStatus;
 }
 
-/** How a page ended, for the one screen that says so: the link ran out, was opened before, or its time was up. */
-export type ViewEnd = "gone" | "opened" | "closed";
+/**
+ * How a page ended, for the one screen that says so: the link ran out, a page of it already did what it is for, or
+ * its time was up.
+ */
+export type ViewEnd = "gone" | "done" | "closed";
 
 /** What an error of the page's calls means for it: an end, or null for one worth trying again. */
 export function viewEnd(error: unknown, opened: boolean): ViewEnd | null {
   if (!(error instanceof ApiError)) return null;
-  if (error.code === "view.opened") return "opened";
+  if (error.code === "view.done") return "done";
   if (error.code === "view.gone") return opened ? "closed" : "gone";
   return null;
 }
@@ -221,7 +239,8 @@ export function viewApiOf(views: HttpApi["views"], session: string) {
     declineSecret: () => views.declineSecret(session),
     connectAi: () => views.connectAi(session),
     saveKey: (input: { provider: ProviderId; apiKey: string }) => views.saveKey(session, input),
-    beginSignIn: (kind: ViewSignInKind) => views.beginSignIn(session, kind),
+    beginSignIn: (input: ViewSignIn) => views.beginSignIn(session, input),
+    cancelSignIn: () => views.cancelSignIn(session),
     sendSignInCode: (box: SecretBox) => views.sendSignInCode(session, box),
     signInStatus: () => views.signInStatus(session),
     connect: () => views.connect(session),

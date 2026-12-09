@@ -780,8 +780,10 @@ export function createHttpApi(options: TransportOptions = {}): HttpApi {
       connectAi: (session) => request<ViewConnectAi>("/api/app/view/connect-ai", viewSession(session)),
       saveKey: (session, input) =>
         request<{ keyHint: string }>("/api/app/view/connect-ai/key", { json: input, ...viewSession(session) }),
-      beginSignIn: (session, kind) =>
-        request<AccountLoginStart>("/api/app/view/connect-ai/sign-in", { json: { kind }, ...viewSession(session) }),
+      beginSignIn: (session, input) =>
+        request<AccountLoginStart>("/api/app/view/connect-ai/sign-in", { json: input, ...viewSession(session) }),
+      cancelSignIn: (session) =>
+        request<void>("/api/app/view/connect-ai/sign-in", { method: "DELETE", ...viewSession(session) }),
       sendSignInCode: (session, box) =>
         request<void>("/api/app/view/connect-ai/sign-in/code", { json: { box }, ...viewSession(session) }),
       signInStatus: (session) => request<ViewSignInStatus>("/api/app/view/connect-ai/sign-in", viewSession(session)),
