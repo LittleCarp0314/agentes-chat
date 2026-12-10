@@ -227,7 +227,13 @@ export function createJevJudge(options: {
       // The channel and its calibration are part of the key: switching them changes the answers, and the cache
       // would otherwise serve the other channel's for 15 minutes.
       `${request.orgId}:${sha256(
-        JSON.stringify([jevChannelOf(), jevCompat()?.calibration ?? null, options.model ?? "", request.state, request.questions]),
+        JSON.stringify([
+          jevChannelOf(),
+          jevCompat()?.calibration ?? null,
+          options.model ?? "",
+          request.state,
+          request.questions,
+        ]),
       )}`,
       () => call(request, false),
     ) as Promise<Record<string, JudgeAnswer>>;
