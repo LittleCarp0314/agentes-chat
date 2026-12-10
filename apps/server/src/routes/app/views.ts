@@ -18,6 +18,7 @@ import {
   finishHandoff,
   type HandoffDeps,
   isViewReturn,
+  keyThinks,
   listCredentials,
   listEndpoint,
   markViewControl,
@@ -253,6 +254,7 @@ const ConnectAiPage = z
         account: z.uuid().nullable().openapi({ description: "The account the first offered agent thinks with now." }),
         canUseOthersPlans: z.boolean(),
         keys: z.array(Credential).openapi({ description: "The workspace's live keys, for `manage_credentials` only." }),
+        ownerId: z.string().nullable().openapi({ description: "The first offered agent's owner." }),
       })
       .nullable()
       .openapi({
@@ -569,6 +571,8 @@ export function viewRoutes(deps: AppDeps) {
     return view.kind === kind ? { secret, view } : null;
   };
   const keyWrappers = [adapters.keyWrapper, ...adapters.legacyKeyWrappers];
+  // A page's link is no sign-in: whoever holds it reaches public https addresses alone, whatever the app's rule here.
+  const viewNet = () => ({ ...endpointNet(deps), allowPrivate: false });
   const hubDeps = () => {
     const hub = deps.extras?.sandbox?.machines?.hub;
     if (!hub) throw new NotFoundError("Agent computers are not available on this server");
@@ -604,7 +608,7 @@ export function viewRoutes(deps: AppDeps) {
       ...session,
       summary: "From a connect_ai page: add the workspace's API key or its own endpoint, then the page closes",
       description:
-        "As `POST /organizations/{orgId}/credentials`, as the linked person (`manage_credentials`): checked with the provider first, refused there with its code, never stored then; `custom` (ADR 0146) takes `label` and `endpoint` and answers with one test call per model (`checks`). The workspace's first key becomes its default. Then as the app's connect flow settles a key: on the team's right hand among the agents offered (the workspace's AI), else on the one agent offered, else made the default only where the default can't think. The right hand says in the outside chat that it is connected. The key is in this body alone. 30 sends per 10 minutes per IP address.",
+        "As `POST /organizations/{orgId}/credentials`, as the linked person (`manage_credentials`): checked with the provider first, refused there with its code, never stored then; `custom` (ADR 0146) takes `label` and `endpoint`, reaches only public https addresses (the page's link is no sign-in) and answers with one test call per model (`checks`): one none of whose models passed is kept and leaves the page open, to be fixed and saved again. The workspace's first key becomes its default. Then as the app's connect flow settles a key: on the team's right hand among the agents offered (the workspace's AI), else on the one agent offered, else made the default only where the default can't think (also where the person may not set up that agent). The right hand says in the outside chat that it is connected. The key is in this body alone. 30 sends per 10 minutes per IP address.",
       request: {
         body: body(
           z.object({
@@ -652,24 +656,27 @@ export function viewRoutes(deps: AppDeps) {
         },
         {
           fetch: deps.extras?.http,
-          net: endpointNet(deps),
+          net: viewNet(),
           verify: (await keyTester(deps, userId))?.verifyKey,
           keyWrappers,
         },
       );
       const checks = row.endpoint ? await endpointChecks(deps, userId, orgId, row.id) : undefined;
       const tested = checks ? ((await listCredentials(db, userId, orgId)).find((k) => k.id === row.id) ?? row) : row;
-      const keyDeps = { db, pubsub: adapters.pubsub };
+      const saved = { ...credentialOut(row), ...(checks ? { checks } : {}) };
+      // An endpoint none of whose models answered can't think yet: the key stays and the page stays open, where the
+      // person fixes it and saves again, as the app's "Testar modelos" would have them.
+      if (!keyThinks(tested)) return c.json(saved, 200);
       let ours = false;
-      await finishConnectView(keyDeps, page.secret, page.view, label, () => {
+      await finishConnectView({ db, pubsub: adapters.pubsub }, page.secret, page.view, label, (tx) => {
         ours = true;
-        return settleViewKey(keyDeps, page.view, tested);
+        return settleViewKey({ db: tx }, page.view, tested);
       }).catch(async (e) => {
         // Another page of the link connected while this key was checked: the link takes one, so this new one goes.
         if (!ours && !row.reused) await deleteCredential(db, userId, orgId, row.id, { release: true }).catch(() => {});
         throw e;
       });
-      return c.json({ ...credentialOut(row), ...(checks ? { checks } : {}) }, 200);
+      return c.json(saved, 200);
     },
   );
 
@@ -681,7 +688,7 @@ export function viewRoutes(deps: AppDeps) {
       ...session,
       summary: "From a connect_ai page: what a workspace's own endpoint lists, before it is saved",
       description:
-        "As `POST /organizations/{orgId}/credentials/endpoint-models`, as the linked person (`manage_credentials`): the key is not stored, and on agentes.chat Cloud only public https addresses are reached. 30 sends per 10 minutes per IP address.",
+        "As `POST /organizations/{orgId}/credentials/endpoint-models`, as the linked person (`manage_credentials`): the key is not stored, and only public https addresses are reached, on every server (the page's link is no sign-in). 30 sends per 10 minutes per IP address.",
       request: {
         body: body(
           z.object({
@@ -709,7 +716,7 @@ export function viewRoutes(deps: AppDeps) {
       const page = await pageOf(c, "connect_ai");
       if (!page) return notThis(c);
       const { userId, orgId } = page.view;
-      return c.json(await listEndpoint(db, userId, orgId, c.req.valid("json"), endpointNet(deps)), 200);
+      return c.json(await listEndpoint(db, userId, orgId, c.req.valid("json"), viewNet()), 200);
     },
   );
 

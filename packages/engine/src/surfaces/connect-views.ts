@@ -44,19 +44,23 @@ const notAllowed = () => new ForbiddenError("This page takes no such answer", "v
 
 /**
  * Ends the page's session and says in the chat what it connected, then answers the message a no-AI card kept when
- * the page was that card's (`answers`). `view.gone` when it had ended already: a page connects once. `settle` runs
- * once the page is this call's and before the chat hears of it: two pages of one link never both put an agent on
- * what each connected, and the card's answer runs on what the agent thinks with now.
+ * the page was that card's (`answers`). `view.gone` when it had ended already: a page connects once. `settle` puts the
+ * agents on what was connected, in the page's ending transaction (`db`): two pages of one link never both do, a
+ * refused step leaves the page open to say why, and the card's answer runs on what the agent thinks with now.
  */
 export async function finishConnectView(
   deps: { db: Database; pubsub?: PubSub },
   secret: string,
   session: SurfaceViewSession,
   name: string,
-  settle?: () => Promise<unknown>,
+  settle?: (db: Database) => Promise<unknown>,
 ): Promise<void> {
-  if (!(await endSurfaceView(deps.db, secret))) throw viewGone();
-  await settle?.();
+  await deps.db.transaction(async (tx) => {
+    if (!(await endSurfaceView(tx, secret))) throw viewGone();
+    await settle?.(tx);
+  });
+  // Published once committed: a client told sooner could read the agents as they were.
+  if (settle) await agentsChanged(deps.pubsub, session.orgId);
   await tellSurfaceConnected(deps, session.orgId, { id: session.linkId, userId: session.userId }, name);
   if (session.kind === "connect_ai" && session.answers)
     await enqueue(deps.db, {
@@ -198,10 +202,12 @@ export async function viewSignInStatus(
 }
 
 type KeyDeps = { db: Database; pubsub?: PubSub };
+/** In a savepoint of `db`: a refused step leaves nothing half done in the page's transaction. */
+const inSavepoint = <T>(db: Database, step: (sp: Database) => Promise<T>) => db.transaction(step);
 type HeldKey = Pick<CredentialSummary, "id" | "provider" | "label" | "endpoint">;
 
 /** A saved key can think: a provider's once saved, an endpoint's once one of its models answered a test (ADR 0146). */
-const keyThinks = (key: HeldKey) =>
+export const keyThinks = (key: HeldKey) =>
   key.provider !== "custom" || (key.endpoint?.models ?? []).some((m) => m.check === "ok" || m.check === "no_tools");
 
 /**
@@ -227,7 +233,7 @@ async function modelOnKey(db: Database, orgId: string, model: string, key: HeldK
  * rights: the team's right hand gets it as the workspace's AI and the person's own DM goes back to that AI; any other
  * agent gets the model brain, the key and a model the key runs.
  */
-async function agentOnViewKey(deps: KeyDeps, userId: string, orgId: string, agentId: string, key: HeldKey) {
+async function agentOnViewKey(deps: { db: Database }, userId: string, orgId: string, agentId: string, key: HeldKey) {
   const { agents } = schema;
   const [agent] = await deps.db
     .select({ builtin: agents.builtin, brain: agents.brain, model: agents.model })
@@ -250,9 +256,11 @@ const agentsChanged = async (pubsub: PubSub | undefined, orgId: string) => {
 /**
  * A key just saved on a `connect_ai` page, settled as the app's `settleSavedKey` settles one from its connect flow: on
  * the team's right hand among the offered agents (the workspace's AI), else on the one agent offered, else for every
- * agent, made the workspace's default only where the default can't think and this one can (`savedKeyReach`).
+ * agent, made the workspace's default only where the default can't think and this one can (`savedKeyReach`). The
+ * agent the person may not set up (or one deleted since) keeps what it had, as the app's toast leaves it: the key is
+ * the workspace's all the same, so it settles as for every agent.
  */
-export async function settleViewKey(deps: KeyDeps, session: SurfaceViewSession, key: HeldKey): Promise<void> {
+export async function settleViewKey(deps: { db: Database }, session: SurfaceViewSession, key: HeldKey): Promise<void> {
   const { db } = deps;
   const { userId, orgId } = session;
   const ids = session.ai?.agentIds ?? [];
@@ -260,13 +268,19 @@ export async function settleViewKey(deps: KeyDeps, session: SurfaceViewSession, 
     ? await db
         .select({ id: schema.agents.id, builtin: schema.agents.builtin })
         .from(schema.agents)
-        .where(and(eq(schema.agents.orgId, orgId), inArray(schema.agents.id, ids)))
+        .where(and(eq(schema.agents.orgId, orgId), inArray(schema.agents.id, ids), isNull(schema.agents.deletedAt)))
     : [];
   const one = rows.find(isRightHand) ?? (ids.length === 1 ? rows[0] : undefined);
-  if (one) {
-    await agentOnViewKey(deps, userId, orgId, one.id, key);
-    return agentsChanged(deps.pubsub, orgId);
-  }
+  const placed =
+    one &&
+    (await inSavepoint(db, (sp) => agentOnViewKey({ db: sp }, userId, orgId, one.id, key)).then(
+      () => true,
+      (e: unknown) => {
+        if (e instanceof ForbiddenError || e instanceof NotFoundError) return false;
+        throw e;
+      },
+    ));
+  if (placed) return;
   const current = await defaultCredentialId(db, orgId);
   if (!current || current === key.id) return;
   const was = (await listCredentials(db, userId, orgId)).find((k) => k.id === current && !k.revokedAt);
@@ -280,6 +294,8 @@ export interface ViewHave {
   account: string | null;
   canUseOthersPlans: boolean;
   keys: CredentialSummary[];
+  /** The first offered agent's owner: their own plan on it is no one else's lent to it. */
+  ownerId: string | null;
 }
 
 /**
@@ -303,7 +319,13 @@ export async function viewHave(
   });
   if (!view) return null;
   const several = ids.length > 1;
-  const membership = await getMembership(db, userId, orgId);
+  const [membership, [agent]] = await Promise.all([
+    getMembership(db, userId, orgId),
+    db
+      .select({ ownerId: schema.agents.ownerUserId })
+      .from(schema.agents)
+      .where(and(eq(schema.agents.orgId, orgId), eq(schema.agents.id, first))),
+  ]);
   const keys =
     !several && membership && can(membership, "manage_credentials")
       ? (await listCredentials(db, userId, orgId, deps.keyWrappers)).filter((k) => !k.revokedAt && !k.copyOf)
@@ -313,6 +335,7 @@ export async function viewHave(
     account: view.account,
     canUseOthersPlans: view.canUseOthersPlans === true,
     keys,
+    ownerId: agent?.ownerId ?? null,
   };
 }
 
@@ -335,10 +358,9 @@ export async function pickViewHave(
     const key = have.keys.find((k) => k.id === input.credentialId);
     if (!key) throw notAllowed();
     if (deps.gateway) await checkCredential(deps.db, deps.gateway, userId, orgId, key.id);
-    await finishConnectView(deps, secret, session, key.label, async () => {
-      await agentOnViewKey(deps, userId, orgId, first, key);
-      await agentsChanged(deps.pubsub, orgId);
-    });
+    await finishConnectView(deps, secret, session, key.label, (tx) =>
+      agentOnViewKey({ db: tx }, userId, orgId, first, key),
+    );
     return { label: key.label };
   }
   const account = have.accounts.find((a) => a.id === input.account);
@@ -349,11 +371,11 @@ export async function pickViewHave(
     account: account.id,
     ...(input.move ? { moveAccount: true } : {}),
   };
-  await finishConnectView(deps, secret, session, account.label, async () => {
-    await setAgentBrain(deps, userId, orgId, first, brain);
+  await finishConnectView(deps, secret, session, account.label, async (tx) => {
+    await setAgentBrain({ db: tx }, userId, orgId, first, brain);
     // The others as a sign-in's are: those it can't be given to keep what they had.
-    for (const agentId of rest) await setAgentBrain(deps, userId, orgId, agentId, brain).catch(() => undefined);
-    await agentsChanged(deps.pubsub, orgId);
+    for (const agentId of rest)
+      await inSavepoint(tx, (sp) => setAgentBrain({ db: sp }, userId, orgId, agentId, brain)).catch(() => undefined);
   });
   return { label: account.label };
 }

@@ -1,12 +1,13 @@
-import type { AiComputer } from "@agenteschat/client";
+import type { AiComputer, Credential } from "@agenteschat/client";
 import { ApiError, useHealth } from "@agenteschat/client";
-import { existingAi, pickable } from "@agenteschat/client/lib/ai-accounts";
+import { existingAi, lendsOthersPlan, pickable } from "@agenteschat/client/lib/ai-accounts";
 import { CUSTOM_PROVIDER } from "@agenteschat/client/lib/endpoints";
 import { errorText, keyRefusal } from "@agenteschat/client/lib/errors";
 import { agentGrammar } from "@agenteschat/client/lib/grammar";
 import {
   type AiChoice,
   dimmedLine,
+  firstDimmed,
   gateDims,
   kindOf,
   type PlanChoice,
@@ -17,24 +18,24 @@ import {
   planTitle,
 } from "@agenteschat/client/lib/no-ai";
 import { isPlanId } from "@agenteschat/client/lib/plans";
-import { providerGuess } from "@agenteschat/client/lib/providers";
+import { keyName, keyThinks, providerGuess } from "@agenteschat/client/lib/providers";
 import type { ViewApi, ViewConnectAi } from "@agenteschat/client/lib/surface-view";
-import { Button, Card, Dialog, DialogBody, ProviderLogo, SettingNote } from "@agenteschat/ui";
+import { Button, Card, ProviderLogo, SettingNote } from "@agenteschat/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AddAccount } from "@/components/ai/AddAccountFlow";
-import { AiPicker, type KeyDraft, KeyPanel, PanelHead } from "@/components/ai/ConnectAiSteps";
+import { AiPicker, ExistingList, type KeyDraft, KeyPanel, PanelHead } from "@/components/ai/ConnectAiSteps";
 import { EndpointForm } from "@/components/ai/EndpointForm";
 import { type SignInHost, SignInHostContext } from "@/components/ai/sign-in-host";
-import { ConnectHave, haveId } from "@/components/arrival/ConnectHave";
-import { KeyRefused, ProviderKeySelect } from "@/components/ProviderKey";
+import { haveId } from "@/components/arrival/ConnectHave";
+import { ProviderKeySelect } from "@/components/ProviderKey";
 import { useToast } from "@/lib/toast";
 import { ConnectedSaid, Said } from "./Said";
 
 /**
  * A `connect_ai` view (ADR 0187 §12): the app's own "Conectar uma IA", on the page's session. What the person already
- * has first (`ConnectHave`, used in one tap), then every plan the app signs in (`AiPicker`, then `AddAccount` on the
+ * has first (`ExistingList`, used in one tap), then every plan the app signs in (`AiPicker`, then `AddAccount` on the
  * workspace's computer, its code sealed here to the computer's key), or the workspace's API key of any maker or its own
  * endpoint (`KeyPanel`, `EndpointForm`), checked and sealed on our server. Nothing typed enters the chat.
  */
@@ -126,7 +127,6 @@ function ConnectAiForm({
         : [],
     [data.have],
   );
-  const [haveAll, setHaveAll] = useState(false);
   const [haveRefused, setHaveRefused] = useState<ReturnType<typeof keyRefusal>>(null);
   const use = useMutation({
     meta: { silent: true },
@@ -143,7 +143,6 @@ function ConnectAiForm({
   const pickRow = (id: string) => {
     const r = rows.find((x) => haveId(x) === id);
     if (!r || use.isPending) return;
-    setHaveAll(false);
     setHaveRefused(null);
     use.mutate(
       r.kind === "key"
@@ -187,38 +186,45 @@ function ConnectAiForm({
   const gate = plan ? gateOf(plan) : null;
   const dims = (c: PlanChoice) => gateDims(gateOf(c));
   const [one] = data.agents;
-  const haveList = (all: boolean) => (
-    <ConnectHave
+  const dimmed = firstDimmed(rows, gateOf);
+  const have = pickable(rows).length > 0 && (
+    <ExistingList
       rows={rows}
       agentName={one ?? ""}
-      value={undefined}
-      onChange={pickRow}
+      lead={
+        one && data.agents.length === 1 ? t("connectAi.have.pickLine", agentGrammar(one)) : t("connectAi.have.title")
+      }
       dims={dims}
-      all={all}
-      onAll={() => setHaveAll(true)}
-      disabled={use.isPending}
-      acts
+      onPick={pickRow}
+      busy={use.isPending}
+      refused={haveRefused}
+      why={
+        dimmed && (
+          <SettingNote icon="alert">
+            {dimmedLine(t, dimmed.gate, { edition, kind: dimmed.kind, computer: computer?.name ?? "" })}
+          </SettingNote>
+        )
+      }
+      lends={lendsOthersPlan(rows, data.have?.ownerId)}
     />
   );
-  const have = pickable(rows).length > 0 && (
+  // An endpoint none of whose models passed a test is kept and the page stays open: its form again, filled in, to fix.
+  const [untested, setUntested] = useState<{ key: Credential; tries: number } | null>(null);
+  const endpoint = (
     <>
-      <p className="ai-picker__or">
-        {one && data.agents.length === 1 ? t("connectAi.have.pickLine", agentGrammar(one)) : t("connectAi.have.title")}
-      </p>
-      {haveList(false)}
-      <Dialog
-        open={haveAll}
-        onOpenChange={setHaveAll}
-        title={t("connectAi.chat.allTitle")}
-        closeLabel={t("common.close")}
-      >
-        {haveAll && <DialogBody>{haveList(true)}</DialogBody>}
-      </Dialog>
-      {haveRefused && <KeyRefused refusal={haveRefused} />}
-      {rows.some((r) => r.kind === "account" && r.act === "use" && !r.choice.login.mine) && (
-        <p className="ai-picker__or ai-picker__or--note">{t("agentPage.work.brain.accountOthers")}</p>
+      {untested && (
+        <SettingNote icon="alert" live>
+          {t("connectAi.key.untested", { name: keyName(untested.key) })}
+        </SettingNote>
       )}
-      <p className="ai-picker__or">{t("connectAi.have.other")}</p>
+      <EndpointForm
+        key={untested?.tries ?? 0}
+        orgId={orgId}
+        {...(untested ? { from: untested.key } : {})}
+        onDone={(saved) =>
+          keyThinks(saved) ? onDone() : setUntested((u) => ({ key: saved, tries: (u?.tries ?? 0) + 1 }))
+        }
+      />
     </>
   );
   const panel = !plan ? (
@@ -229,7 +235,7 @@ function ConnectAiForm({
       refused={refused}
       saving={save.isPending}
       onSave={saveKey}
-      endpoint={<EndpointForm orgId={orgId} onDone={onDone} />}
+      endpoint={endpoint}
     />
   ) : (
     <Card as="section" className="ai-panel ai-panel--plan" aria-label={planTitle(t, plan)}>

@@ -659,6 +659,32 @@ test("a connect_ai page saves another provider's endpoint through the app's own 
   expect(screen().getByRole("heading", { level: 1, name: "AI connected" })).toBeTruthy();
 });
 
+test("a connect_ai page's endpoint none of whose models passed a test stays open: its form again, filled in, to fix", async () => {
+  const { state } = await connectAiPage({ agents: ["Ada"] });
+  await click(screen().getByRole("radio", { name: "With an API key" }));
+  const makers = await openAiSelect(document.body, "Provider" as "Provedor");
+  await click(makers.find((m) => m.textContent?.startsWith("Other provider")) as Element);
+  await typeIn(screen().getByLabelText("Name"), "Gateway Sul");
+  await typeIn(screen().getByLabelText("Address"), "https://down.example.com/v1");
+  await typeIn(document.querySelector("input[type=password]") as Element, "gw-FAKE-key-0000");
+  await click(screen().getByRole("button", { name: "Fetch models" }));
+  await click(screen().getByRole("checkbox", { name: "broken-1" }));
+  await click(screen().getByRole("button", { name: "Save and test" }));
+  await click(screen().getByRole("button", { name: "Done" }));
+  expect(screen().queryByRole("heading", { level: 1, name: "AI connected" })).toBeNull();
+  expect(text()).toContain("None of Gateway Sul's models has passed a test yet.");
+  expect((screen().getByLabelText("Address") as HTMLInputElement).value).toBe("https://down.example.com/v1");
+  // Fixed there and saved again: now it connects.
+  await typeIn(screen().getByLabelText("Address"), "https://gw.example.com/v1");
+  await typeIn(document.querySelector("input[type=password]") as Element, "gw-FAKE-key-0000");
+  await click(screen().getByRole("button", { name: "Fetch models" }));
+  await click(screen().getByRole("checkbox", { name: "llama-3-70b" }));
+  await click(screen().getByRole("button", { name: "Save and test" }));
+  await click(screen().getByRole("button", { name: "Done" }));
+  expect(calls(state, "views.saveKey")).toHaveLength(2);
+  expect(screen().getByRole("heading", { level: 1, name: "AI connected" })).toBeTruthy();
+});
+
 /** One of the person's own plan accounts, signed in and free, as the agent's "Quem pensa" lists it. */
 const OWN_ACCOUNT = {
   id: "00000000-0000-4000-8000-0000000000a1",
@@ -686,7 +712,7 @@ const OWN_KEY = {
 };
 
 test("a connect_ai page offers what the person already has first, and one tap uses it", async () => {
-  const have = { accounts: [OWN_ACCOUNT], account: null, canUseOthersPlans: false, keys: [OWN_KEY] };
+  const have = { accounts: [OWN_ACCOUNT], account: null, canUseOthersPlans: false, keys: [OWN_KEY], ownerId: null };
   const { state } = await connectAiPage({ agents: ["Ada"], have });
   expect(text()).toContain("Pick an account already connected here. Ada thinks with it.");
   expect(text()).toContain("Team OpenAI");
@@ -695,8 +721,43 @@ test("a connect_ai page offers what the person already has first, and one tap us
   expect(screen().getByRole("heading", { level: 1, name: "AI connected" })).toBeTruthy();
 });
 
+test("a connect_ai page says once why a plan's rows are off on its computer", async () => {
+  const have = { accounts: [OWN_ACCOUNT], account: null, canUseOthersPlans: false, keys: [], ownerId: null };
+  const computer = {
+    ...VIEW_COMPUTER,
+    brains: { ...VIEW_COMPUTER.brains, claude_code: false },
+    off: { claude_code: "tool_off" as const },
+  };
+  // ChatGPT's panel open: the line under the rows is Claude's, which only the rows show.
+  await connectAiPage({ what: "chatgpt", agents: ["Ada"], have, computer });
+  expect(text()).toContain("Work Claude");
+  expect(text()).toMatch(/Claude Code[^.]*Acme's computer/);
+});
+
+const OTHERS_NOTE = "Plans that serve the whole workspace show whose they are.";
+/** Walt's plan, which Ana may give the agent as she may use other people's plans; `ownerId`: the agent's owner. */
+const waltsPlan = (ownerId: string) => ({
+  accounts: [{ ...OWN_ACCOUNT, id: "00000000-0000-4000-8000-0000000000a2", mine: false, ownerId: "user-walt" }],
+  account: null,
+  canUseOthersPlans: true,
+  keys: [],
+  ownerId,
+});
+
+test("a connect_ai page notes someone else's plan under the rows", async () => {
+  await connectAiPage({ agents: ["Ada"], have: waltsPlan("user-ana") });
+  expect(text()).toContain("Work Claude");
+  expect(text()).toContain(OTHERS_NOTE);
+});
+
+test("a connect_ai page leaves the note out for the agent's owner's own plan", async () => {
+  await connectAiPage({ agents: ["Ada"], have: waltsPlan("user-walt") });
+  expect(text()).toContain("Work Claude");
+  expect(text()).not.toContain(OTHERS_NOTE);
+});
+
 test("a connect_ai page uses a workspace key the person already has", async () => {
-  const have = { accounts: [], account: null, canUseOthersPlans: false, keys: [OWN_KEY] };
+  const have = { accounts: [], account: null, canUseOthersPlans: false, keys: [OWN_KEY], ownerId: null };
   const { state } = await connectAiPage({ agents: ["Ada"], have });
   await click(screen().getByRole("button", { name: /Team OpenAI/ }));
   expect(calls(state, "views.pickHave")).toEqual([[{ credentialId: OWN_KEY.id }]]);

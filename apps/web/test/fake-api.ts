@@ -2025,8 +2025,15 @@ export function createFakeHttpApi(state: FakeState): Omit<HttpApi, FakedParts> {
             apiKey: "<typed>",
             ...(input.label ? { label: input.label } : {}),
           });
-          Object.assign(page(session), { ended: true, done: true });
-          const checks = input.endpoint?.models.map((m) => ({ model: m.id, check: "ok" as const }));
+          // As the server: a model named "broken" fails its test, and an endpoint none of whose models passed leaves
+          // the page open.
+          const checks = input.endpoint?.models.map((m) =>
+            m.id.includes("broken")
+              ? { model: m.id, check: "failed" as const, error: "connection refused" }
+              : { model: m.id, check: "ok" as const },
+          );
+          if (!checks || checks.some((c) => c.check === "ok"))
+            Object.assign(page(session), { ended: true, done: true });
           return {
             id: "cred-view",
             provider: input.provider,
@@ -2041,7 +2048,10 @@ export function createFakeHttpApi(state: FakeState): Omit<HttpApi, FakedParts> {
         endpointModels: async (session, input) => {
           log("views.endpointModels", { ...input, apiKey: "<typed>" });
           page(session);
-          return { baseURL: input.baseURL, models: [{ id: "llama-3-70b" }] };
+          return {
+            baseURL: input.baseURL,
+            models: [{ id: input.baseURL.includes("down") ? "broken-1" : "llama-3-70b" }],
+          };
         },
         pickHave: async (session, input) => {
           log("views.pickHave", input);

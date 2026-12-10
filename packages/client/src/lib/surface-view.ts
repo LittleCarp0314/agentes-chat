@@ -178,6 +178,8 @@ export interface ViewHave {
   account: string | null;
   canUseOthersPlans: boolean;
   keys: Credential[];
+  /** The first offered agent's owner: their own plan on it is no one else's lent to it. */
+  ownerId: string | null;
 }
 
 /** What a `connect_ai` page saves, as the app's key and "Outro provedor" forms do; a maker's key needs no `label`. */

@@ -36,6 +36,8 @@ const SENDER = "sender-6006";
 
 /** The right hand asks for the view the person's words name. */
 const reply = (req: ModelRequest) => {
+  // An endpoint's model that doesn't answer: its test fails.
+  if (req.model.includes("broken")) throw new Error("connection refused");
   const last = JSON.stringify(req.messages.at(-1)?.content);
   if (last.includes("tool_result")) return { chunks: ["Aqui está."] };
   const view = last.includes("mostra a tela")
@@ -78,6 +80,7 @@ beforeAll(async () => {
       ALLOW_SIGNUP: "true",
     },
     reply,
+    resolveHost: async (host) => (host === "inside.example" ? ["10.0.0.7"] : ["93.184.216.34"]),
   });
   server = listen(t);
   setSurface(surfaceFromConfig(t.config));
@@ -145,11 +148,12 @@ async function ask(text: string, externalId = SENDER): Promise<Listed[]> {
 
 const tokenOf = (url: string | undefined) => url?.split("#t=")[1] ?? "";
 /** A page with no session of its own: our Origin, and its secret once it has one. */
-const page = (path: string, init: { json?: unknown; session?: string; origin?: string | null } = {}) =>
+const page = (path: string, init: { json?: unknown; session?: string; origin?: string | null; ip?: string } = {}) =>
   t.app.request(`/api/app/view${path}`, {
     method: init.json !== undefined ? "POST" : "GET",
     headers: {
       ...(init.origin === null ? {} : { origin: init.origin ?? ORIGIN }),
+      ...(init.ip ? { "x-forwarded-for": init.ip } : {}),
       ...(init.json !== undefined ? { "content-type": "application/json" } : {}),
       ...(init.session ? { authorization: `Bearer ${init.session}` } : {}),
     },
@@ -539,8 +543,8 @@ test("a pasted key: the bridge's answer says it was taken out, and leaves the fi
 });
 
 /** A surface turn's deliveries listed as a service that shows the connect and approval pages, each closed as sent. */
-async function askPages(text: string): Promise<Listed[]> {
-  const posted = await bridge("/messages", { form: { externalId: SENDER, inboundId: `in-${++inbound}`, text } });
+async function askPages(text: string, externalId = SENDER): Promise<Listed[]> {
+  const posted = await bridge("/messages", { form: { externalId, inboundId: `in-${++inbound}`, text } });
   if (posted.status !== 201) throw new Error(`post failed: ${posted.status} ${await posted.text()}`);
   await t.drain();
   const older = (await (await bridge("/deliveries")).json()) as { deliveries: Listed[] };
@@ -644,6 +648,83 @@ test("a connect_ai page lists the keys the person already has, and one tap puts 
     "Spare OpenAI está conectado. Nada do que você digitou lá passou por esta conversa.",
   );
   await bridge("/deliveries/taken", { json: { sent: deliveries.map((d) => d.id), unsent: [] } });
+});
+
+test("a connect_ai page's endpoint: none inside the network, and one none of whose models passed a test kept with the page open", async () => {
+  const [delivery] = await askPages("conecta uma ia");
+  const res = await page("/open", { json: { token: tokenOf(delivery?.views?.[0]?.url) } });
+  const { session } = (await res.json()) as { session: string };
+  const ip = "203.0.113.80";
+  const endpoint = { style: "openai", baseURL: "https://gw.example/v1", models: [{ id: "broken-1" }] };
+  const save = (models: { id: string }[], baseURL = endpoint.baseURL) =>
+    page("/connect-ai/key", {
+      session,
+      ip,
+      json: {
+        provider: "custom",
+        label: "Lab Gateway",
+        apiKey: "gw-key-1234567",
+        endpoint: { ...endpoint, baseURL, models },
+      },
+    });
+  // The page's link is no sign-in: no address inside the network, though this server's app may reach one.
+  const inside = "https://inside.example/v1";
+  const listed = await page("/connect-ai/endpoint-models", { session, ip, json: { style: "openai", baseURL: inside } });
+  expect(listed.status).toBe(400);
+  expect((await save(endpoint.models, inside)).status).toBe(400);
+  const untested = await save(endpoint.models);
+  expect(untested.status).toBe(200);
+  expect(((await untested.json()) as { checks: unknown }).checks).toEqual([
+    { model: "broken-1", check: "failed", error: expect.any(String) },
+  ]);
+  expect((await page("/connect-ai", { session })).status).toBe(200);
+  // Fixed there and saved again: a model answers, and now the page ends and the chat hears it.
+  const fixed = await save([{ id: "llama-4" }]);
+  expect(fixed.status).toBe(200);
+  expect(await codeOf(await page("/connect-ai", { session }))).toEqual([404, "view.gone"]);
+  const { deliveries } = (await (await bridge("/deliveries?pages=true")).json()) as { deliveries: Listed[] };
+  expect(deliveries.map((d) => d.text)).toContain(
+    "Lab Gateway está conectado. Nada do que você digitou lá passou por esta conversa.",
+  );
+  await bridge("/deliveries/taken", { json: { sent: deliveries.map((d) => d.id), unsent: [] } });
+});
+
+test("a connect_ai page of someone who may not add keys: no key listed, used or endpoint read", async () => {
+  const cid = await joinByInvitation(t, owner, org.orgId, "cid@example.com", { role: "member" });
+  await linkSender(cid, "sender-cid");
+  const [delivery] = await askPages("conecta uma ia", "sender-cid");
+  const res = await page("/open", { json: { token: tokenOf(delivery?.views?.[0]?.url) } });
+  const { session } = (await res.json()) as { session: string };
+  const ip = "203.0.113.82";
+  const shown = (await (await page("/connect-ai", { session })).json()) as { canKey: boolean; have: unknown };
+  expect([shown.canKey, shown.have]).toEqual([false, null]);
+  const [key] = await t.db
+    .select({ id: schema.providerCredentials.id })
+    .from(schema.providerCredentials)
+    .where(eq(schema.providerCredentials.orgId, org.orgId));
+  expect(await codeOf(await page("/connect-ai/use", { session, ip, json: { credentialId: key?.id } }))).toEqual([
+    403,
+    "view.not_allowed",
+  ]);
+  const listed = await page("/connect-ai/endpoint-models", {
+    session,
+    ip,
+    json: { style: "openai", baseURL: "https://gw.example/v1" },
+  });
+  expect(listed.status).toBe(403);
+});
+
+test("the page's sends to use what the person has or read an endpoint are limited per address as its others", async () => {
+  const sends = [
+    ["/connect-ai/use", { credentialId: crypto.randomUUID() }, "203.0.113.83"],
+    ["/connect-ai/endpoint-models", { style: "openai", baseURL: "https://gw.example/v1" }, "203.0.113.84"],
+  ] as const;
+  for (const [path, json, ip] of sends) {
+    const tries: number[] = [];
+    for (let i = 0; i < 31; i++) tries.push((await page(path, { json, ip })).status);
+    // No page behind it (404) until the address has sent its 30.
+    expect([tries[0], tries.at(-1)]).toEqual([404, 429]);
+  }
 });
 
 test("a connect page: the provider's return lands on /v/connect with what it sent, finished only by the page that started it", async () => {
