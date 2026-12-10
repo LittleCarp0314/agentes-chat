@@ -3,6 +3,7 @@ import { and, type Database, type Executor, eq, gte, schema, sql } from "@agente
 import { type AuditEntry, auditEveryOrg } from "./audit";
 import { openSecret, sealSecret } from "./crypto";
 import { ConflictError, ValidationError } from "./errors";
+import { type CompatConfig, type CompatImage, type CompatQuestion, systemOneCompat, visionUsable } from "./jev-compat";
 import { monthStartUtc } from "./usage";
 
 const { instanceSecrets, usageRecords } = schema;
@@ -128,14 +129,58 @@ export interface JevCall {
   headers?: Record<string, string>;
   fetch?: typeof fetch;
   baseURL?: string;
+  /**
+   * Only a calibrated judge may answer (the caller acts on the probabilities): on a compatible channel with no
+   * fitted calibration the request fails before anything is sent. TypeSafe and OpenRouter always answer it.
+   */
+  calibrated?: boolean;
 }
+
+/**
+ * The channel Jev is called on (ADR 0073 addendum): TypeSafe's `systemone` (or OpenRouter's Decisions route) as
+ * always, or `openai-compatible`, where `jev-compat.ts` speaks `POST /chat/completions` for a provider that only
+ * offers that. Set once by the assembly layer from `JEV_CHANNEL`; unset (the default) is the original path, so
+ * leaving the variable out rolls the whole thing back.
+ */
+let compatChannel: CompatConfig | null = null;
+
+/** Sets the compatible channel's configuration, or clears it with null (back to TypeSafe). */
+export function setJevCompat(config: CompatConfig | null) {
+  compatChannel = config;
+}
+
+/** The compatible channel's configuration now, or null: no channel, or TypeSafe's own. */
+export const jevCompat = () => compatChannel;
+
+/** Which channel a usage row was called on: `typesafe`, `openrouter`, or `openai-compatible`. */
+export const jevChannelOf = (key?: string): string =>
+  compatChannel ? "openai-compatible" : key && jevViaOf(key) === "openrouter" ? "openrouter" : "typesafe";
+
+/** Whether a call that looks at images would be answered on the current channel. */
+export const jevVisionUsable = () => (compatChannel ? visionUsable(compatChannel) : true);
 
 /**
  * One `POST /v1/systemone` to TypeSafe, or `POST /api/alpha/decisions` to OpenRouter with an OpenRouter key: the
  * same request and the same answer (`answers`, `usage`), with OpenRouter's model name. `state` is null when our own
- * deadline passed or the answer is the request's fault.
+ * deadline passed or the answer is the request's fault. On the compatible channel `systemOneCompat` answers in the
+ * same shape, and the key is the installation's as always (the provider's own key goes in `JEV_COMPAT_API_KEY`
+ * through the assembly layer, which passes it as the key).
  */
 async function systemOne(apiKey: string, call: JevCall) {
+  if (compatChannel) {
+    const { state, questions, assets, model } = call.body as {
+      state?: Record<string, unknown>;
+      questions?: Record<string, CompatQuestion>;
+      assets?: Record<string, CompatImage>;
+      model?: string;
+    };
+    return systemOneCompat(
+      apiKey,
+      { model: model ?? "", state: state ?? {}, questions: questions ?? {}, ...(assets ? { assets } : {}) },
+      compatChannel,
+      { timeoutMs: call.timeoutMs, ...(call.calibrated ? { calibrated: true } : {}) },
+    );
+  }
   const via = jevViaOf(apiKey);
   const openRouter = via === "openrouter";
   const url = openRouter
@@ -176,7 +221,11 @@ export async function callJev<T>(source: JevKeySource, call: JevCall): Promise<T
   const r = await systemOne(apiKey, call);
   if (r.state) jev.report(r.state, r.retryAfterMs, apiKey);
   if (r.state !== "ok" || r.body === null) {
-    const who = jevViaOf(apiKey) === "openrouter" ? "OpenRouter" : "TypeSafe";
+    const who = compatChannel
+      ? "The compatible provider"
+      : jevViaOf(apiKey) === "openrouter"
+        ? "OpenRouter"
+        : "TypeSafe";
     throw new Error(r.status ? `${who} answered ${r.status}` : `${who} didn't answer`);
   }
   return r.body as T;

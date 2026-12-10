@@ -64,6 +64,8 @@ import {
   createIssueToolSource,
   createJevJudge,
   createJevKey,
+  jevVisionUsable,
+  setJevCompat,
   createJobHandlers,
   createLiveDocs,
   createLiveFileToolSource,
@@ -299,12 +301,38 @@ export function buildEngine(o: EngineOptions) {
       skillAfter: config.LEARN_SKILL_AFTER,
     },
   };
-  // The installation's Jev key (ADR 0073): `TYPESAFE_API_KEY`, else the one its owner adds in Settings.
+  // Which channel Jev is called on (ADR 0073 addendum). `typesafe` (the default) leaves everything as it was: no
+  // compat configuration, and `systemOne()` takes its original path. `openai-compatible` needs a base URL and a
+  // model; without them the channel stays TypeSafe's rather than failing every call.
+  const compat =
+    config.JEV_CHANNEL === "openai-compatible" && config.JEV_COMPAT_BASE_URL && config.JEV_COMPAT_MODEL
+      ? {
+          baseURL: config.JEV_COMPAT_BASE_URL,
+          model: config.JEV_COMPAT_MODEL,
+          visionModel: config.JEV_COMPAT_VISION_MODEL ?? null,
+          maxTokens: config.JEV_COMPAT_MAX_TOKENS,
+          price: {
+            inputNanoUsd: config.JEV_COMPAT_INPUT_NANO_USD,
+            outputNanoUsd: config.JEV_COMPAT_OUTPUT_NANO_USD,
+          },
+          // Fitted only with `JEV_COMPAT_CALIBRATED=on`; otherwise probabilities are not trusted and the
+          // judgments that act on them are refused on this channel (`CompatUncalibratedError`).
+          calibration: (() => {
+            if (config.JEV_COMPAT_CALIBRATED !== "on" || !config.JEV_COMPAT_CALIBRATION) return null;
+            const [a, b] = config.JEV_COMPAT_CALIBRATION.split(",").map((n) => Number(n.trim()));
+            return Number.isFinite(a) && Number.isFinite(b) ? { a: a as number, b: b as number } : null;
+          })(),
+          fetch: o.jevFetch,
+        }
+      : null;
+  setJevCompat(compat);
+  // The installation's Jev key (ADR 0073): `TYPESAFE_API_KEY`, else the one its owner adds in Settings. On the
+  // compatible channel its own key (`JEV_COMPAT_API_KEY`) is called with when it is set.
   const jevKey = createJevKey({
     db,
     keyWrapper: adapters.keyWrapper,
     keyWrappers,
-    envKey: config.TYPESAFE_API_KEY,
+    envKey: compat ? (config.JEV_COMPAT_API_KEY ?? config.TYPESAFE_API_KEY) : config.TYPESAFE_API_KEY,
     fetch: o.jevFetch,
   });
   // The small model that routes and judges on an organization's keys (ADR 0074): the deployment's own on a
@@ -323,7 +351,8 @@ export function buildEngine(o: EngineOptions) {
         createJevJudge({
           key: jevKey,
           gateway,
-          timeoutMs: config.JEV_TIMEOUT_MS,
+          // A chat model answers slower than Jev's endpoint, so the compatible channel has its own wait.
+          timeoutMs: compat ? config.JEV_COMPAT_TIMEOUT_MS : config.JEV_TIMEOUT_MS,
           visionModel: config.JEV_VISION_MODEL,
           fetch: o.jevFetch,
         }),
@@ -336,8 +365,9 @@ export function buildEngine(o: EngineOptions) {
     o.intents === undefined
       ? createLlmIntentWriter({ gateway, resolveModel: (orgId) => smallModelFor({ db, gateway }, orgId, smallModels) })
       : (o.intents ?? undefined);
-  // Screenshots go only to Jev's vision model: with a fake judge (tests) nothing looks at them.
-  const vision = o.judge ? undefined : () => jevKey.usable();
+  // Screenshots go only to Jev's vision model: with a fake judge (tests) nothing looks at them, and on a
+  // compatible channel without a vision model nothing looks at them either (the non-visual path takes over).
+  const vision = o.judge ? undefined : () => jevKey.usable() && jevVisionUsable();
   // Nothing is judged for a workspace on hold or suspended: Jev bills the server, not the workspace.
   context.judge = standingJudge(db, context.judge);
   // The agents' conversation layer: a fast reply on the org's cheap model while a task works or waits.
@@ -1050,7 +1080,13 @@ export function buildEngine(o: EngineOptions) {
       quietMs: o.routerQuietMs ?? ROUTER_QUIET_MS,
       // Jev first whenever the installation has its key, unless ROUTER_STRATEGY=llm.
       ...((config.ROUTER_STRATEGY ?? "jev") === "jev"
-        ? { jev: { key: jevKey, timeoutMs: config.JEV_TIMEOUT_MS, fetch: o.jevFetch } }
+        ? {
+            jev: {
+              key: jevKey,
+              timeoutMs: compat ? config.JEV_COMPAT_TIMEOUT_MS : config.JEV_TIMEOUT_MS,
+              fetch: o.jevFetch,
+            },
+          }
         : {}),
     },
   };

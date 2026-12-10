@@ -220,6 +220,7 @@ export * from "./issue-tools";
 export * from "./issue-work";
 export * from "./issues";
 export * from "./issues-view";
+export * from "./jev-compat";
 export * from "./jev-key";
 export * from "./jobs";
 export * from "./judge";
