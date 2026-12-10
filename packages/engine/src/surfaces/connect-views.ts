@@ -1,10 +1,21 @@
-import type { PubSub } from "@agenteschat/adapters";
+import type { KeyWrapper, PubSub } from "@agenteschat/adapters";
 import { and, asc, type Database, eq, inArray, isNull, schema } from "@agenteschat/db";
+import { AUTO_MODEL, customModelId, isAutoModel, parseCustomModel } from "@agenteschat/providers";
+import { editAgent } from "../agents";
 import { decideApproval } from "../approvals";
-import { type AiComputer, listAiAccounts, setAgentBrain } from "../brain-settings";
+import { type AgentBrainView, type AiComputer, getAgentBrain, listAiAccounts, setAgentBrain } from "../brain-settings";
 import type { MemoryJudging } from "../context/items";
-import { ConflictError, ForbiddenError } from "../errors";
+import {
+  type CredentialSummary,
+  checkCredential,
+  defaultCredentialId,
+  listCredentials,
+  makeDefaultCredential,
+  modelInfoFor,
+} from "../credentials";
+import { ConflictError, ForbiddenError, NotFoundError } from "../errors";
 import { publishAgentsChanged } from "../events";
+import type { ModelGateway } from "../gateway";
 import {
   type AccountLoginStatus,
   type AccountLoginView,
@@ -15,8 +26,9 @@ import {
   sendAccountLoginCode,
 } from "../machine-accounts";
 import { mayBeHome, publishMachineAgentsChanged } from "../machines";
-import { requireChangePermission } from "../organizations";
+import { can, getMembership, requireChangePermission } from "../organizations";
 import { enqueue } from "../outbox";
+import { isRightHand } from "../right-hand";
 import { surfaceOn } from "./config";
 import { SURFACE_ANSWER_JOB, tellSurfaceConnected } from "./deliveries";
 import { addViewSignIn, endSurfaceView, type SurfaceViewSession, viewGone } from "./views";
@@ -32,15 +44,19 @@ const notAllowed = () => new ForbiddenError("This page takes no such answer", "v
 
 /**
  * Ends the page's session and says in the chat what it connected, then answers the message a no-AI card kept when
- * the page was that card's (`answers`). `view.gone` when it had ended already: a page connects once.
+ * the page was that card's (`answers`). `view.gone` when it had ended already: a page connects once. `settle` runs
+ * once the page is this call's and before the chat hears of it: two pages of one link never both put an agent on
+ * what each connected, and the card's answer runs on what the agent thinks with now.
  */
 export async function finishConnectView(
   deps: { db: Database; pubsub?: PubSub },
   secret: string,
   session: SurfaceViewSession,
   name: string,
+  settle?: () => Promise<unknown>,
 ): Promise<void> {
   if (!(await endSurfaceView(deps.db, secret))) throw viewGone();
+  await settle?.();
   await tellSurfaceConnected(deps, session.orgId, { id: session.linkId, userId: session.userId }, name);
   if (session.kind === "connect_ai" && session.answers)
     await enqueue(deps.db, {
@@ -176,12 +192,170 @@ export async function viewSignInStatus(
       () => notMoved.push(agentId),
     );
   }
-  if (moved.length > 0) {
-    await publishMachineAgentsChanged(deps.pubsub, session.orgId);
-    await publishAgentsChanged(deps.pubsub, session.orgId);
-  }
+  if (moved.length > 0) await agentsChanged(deps.pubsub, session.orgId);
   await finishConnectView(deps, secret, session, account.label);
   return { ...status, moved, notMoved };
+}
+
+type KeyDeps = { db: Database; pubsub?: PubSub };
+type HeldKey = Pick<CredentialSummary, "id" | "provider" | "label" | "endpoint">;
+
+/** A saved key can think: a provider's once saved, an endpoint's once one of its models answered a test (ADR 0146). */
+const keyThinks = (key: HeldKey) =>
+  key.provider !== "custom" || (key.endpoint?.models ?? []).some((m) => m.check === "ok" || m.check === "no_tools");
+
+/**
+ * The agent's model on this key, as the app's `modelOnKey` (packages/client/src/lib/providers.ts): kept while the key
+ * runs it, Automático for a catalog key, an endpoint's pinned model where the new endpoint offers it too, else
+ * Automático, which `updateAgent` pins to one of the endpoint's own.
+ */
+async function modelOnKey(db: Database, orgId: string, model: string, key: HeldKey) {
+  const custom = parseCustomModel(model);
+  const runs = isAutoModel(model)
+    ? key.provider !== "custom"
+    : custom
+      ? custom.credentialId === key.id
+      : key.provider !== "custom" && (await modelInfoFor(db, model, orgId))?.provider === key.provider;
+  if (runs) return {};
+  if (custom && key.endpoint?.models.some((m) => m.id === custom.model))
+    return { model: customModelId(key.id, custom.model) };
+  return { model: AUTO_MODEL };
+}
+
+/**
+ * One agent onto a workspace key, as the app's `agentOnKey` and `rightHandOnKey` do, each step by the person's own
+ * rights: the team's right hand gets it as the workspace's AI and the person's own DM goes back to that AI; any other
+ * agent gets the model brain, the key and a model the key runs.
+ */
+async function agentOnViewKey(deps: KeyDeps, userId: string, orgId: string, agentId: string, key: HeldKey) {
+  const { agents } = schema;
+  const [agent] = await deps.db
+    .select({ builtin: agents.builtin, brain: agents.brain, model: agents.model })
+    .from(agents)
+    .where(and(eq(agents.orgId, orgId), eq(agents.id, agentId), isNull(agents.deletedAt)));
+  if (!agent) throw notAllowed();
+  const hand = isRightHand(agent);
+  if (hand) await setAgentBrain(deps, userId, orgId, agentId, { scope: "workspace", brain: "model" });
+  else if (agent.brain !== "model") await setAgentBrain(deps, userId, orgId, agentId, { brain: "model" });
+  const fields = { credentialId: key.id, ...(await modelOnKey(deps.db, orgId, agent.model, key)) };
+  await editAgent(deps, userId, orgId, agentId, { fields });
+  if (hand) await setAgentBrain(deps, userId, orgId, agentId, { scope: "mine", brain: "model" });
+}
+
+const agentsChanged = async (pubsub: PubSub | undefined, orgId: string) => {
+  await publishMachineAgentsChanged(pubsub, orgId);
+  await publishAgentsChanged(pubsub, orgId);
+};
+
+/**
+ * A key just saved on a `connect_ai` page, settled as the app's `settleSavedKey` settles one from its connect flow: on
+ * the team's right hand among the offered agents (the workspace's AI), else on the one agent offered, else for every
+ * agent, made the workspace's default only where the default can't think and this one can (`savedKeyReach`).
+ */
+export async function settleViewKey(deps: KeyDeps, session: SurfaceViewSession, key: HeldKey): Promise<void> {
+  const { db } = deps;
+  const { userId, orgId } = session;
+  const ids = session.ai?.agentIds ?? [];
+  const rows = ids.length
+    ? await db
+        .select({ id: schema.agents.id, builtin: schema.agents.builtin })
+        .from(schema.agents)
+        .where(and(eq(schema.agents.orgId, orgId), inArray(schema.agents.id, ids)))
+    : [];
+  const one = rows.find(isRightHand) ?? (ids.length === 1 ? rows[0] : undefined);
+  if (one) {
+    await agentOnViewKey(deps, userId, orgId, one.id, key);
+    return agentsChanged(deps.pubsub, orgId);
+  }
+  const current = await defaultCredentialId(db, orgId);
+  if (!current || current === key.id) return;
+  const was = (await listCredentials(db, userId, orgId)).find((k) => k.id === current && !k.revokedAt);
+  if (was && !keyThinks(was) && keyThinks(key)) await makeDefaultCredential(db, userId, orgId, key.id);
+}
+
+/** What the person already has for a `connect_ai` page's agents (`viewHave`). */
+export interface ViewHave {
+  accounts: AgentBrainView["accounts"];
+  /** The account the first offered agent thinks with now, which is never listed as a new choice. */
+  account: string | null;
+  canUseOthersPlans: boolean;
+  keys: CredentialSummary[];
+}
+
+/**
+ * What the person already has for the page's agents, as the app's Connect an AI lists it for one agent before its new
+ * sign-ins: the accounts on the first offered agent's computer, and the workspace's live keys they may give it. For
+ * several agents, as the app's choice for every agent: only accounts that think for all of their owner's agents there,
+ * and no key. Null where the person may not choose that agent's AI.
+ */
+export async function viewHave(
+  deps: { db: Database; keyWrappers?: KeyWrapper[] },
+  session: SurfaceViewSession,
+): Promise<ViewHave | null> {
+  const ids = session.kind === "connect_ai" ? (session.ai?.agentIds ?? []) : [];
+  const [first] = ids;
+  if (!first) return null;
+  const { db } = deps;
+  const { userId, orgId } = session;
+  const view = await getAgentBrain({ db }, userId, orgId, first, "mine").catch((e: unknown) => {
+    if (e instanceof ForbiddenError || e instanceof NotFoundError) return null;
+    throw e;
+  });
+  if (!view) return null;
+  const several = ids.length > 1;
+  const membership = await getMembership(db, userId, orgId);
+  const keys =
+    !several && membership && can(membership, "manage_credentials")
+      ? (await listCredentials(db, userId, orgId, deps.keyWrappers)).filter((k) => !k.revokedAt && !k.copyOf)
+      : [];
+  return {
+    accounts: several ? view.accounts.filter((a) => a.shared === true) : view.accounts,
+    account: view.account,
+    canUseOthersPlans: view.canUseOthersPlans === true,
+    keys,
+  };
+}
+
+/**
+ * "Use one you already have" on a `connect_ai` page: one of `viewHave`'s rows, as the app's `useExistingAi` uses it. An
+ * account moves the offered agents onto it (`move`: taken from the agent on it); a key is tried first (one kept earlier
+ * may have run out of credit), then goes on the agent as a key saved there would. The page closes with it.
+ */
+export async function pickViewHave(
+  deps: KeyDeps & { keyWrappers?: KeyWrapper[]; gateway?: Pick<ModelGateway, "verifyStoredKey"> },
+  secret: string,
+  session: SurfaceViewSession,
+  input: { account: string; move?: boolean } | { credentialId: string },
+): Promise<{ label: string }> {
+  const have = await viewHave(deps, session);
+  const [first, ...rest] = session.ai?.agentIds ?? [];
+  if (!have || !first) throw notAllowed();
+  const { userId, orgId } = session;
+  if ("credentialId" in input) {
+    const key = have.keys.find((k) => k.id === input.credentialId);
+    if (!key) throw notAllowed();
+    if (deps.gateway) await checkCredential(deps.db, deps.gateway, userId, orgId, key.id);
+    await finishConnectView(deps, secret, session, key.label, async () => {
+      await agentOnViewKey(deps, userId, orgId, first, key);
+      await agentsChanged(deps.pubsub, orgId);
+    });
+    return { label: key.label };
+  }
+  const account = have.accounts.find((a) => a.id === input.account);
+  if (!account) throw notAllowed();
+  const brain = {
+    scope: "mine",
+    brain: account.kind,
+    account: account.id,
+    ...(input.move ? { moveAccount: true } : {}),
+  };
+  await finishConnectView(deps, secret, session, account.label, async () => {
+    await setAgentBrain(deps, userId, orgId, first, brain);
+    // The others as a sign-in's are: those it can't be given to keep what they had.
+    for (const agentId of rest) await setAgentBrain(deps, userId, orgId, agentId, brain).catch(() => undefined);
+    await agentsChanged(deps.pubsub, orgId);
+  });
+  return { label: account.label };
 }
 
 /**

@@ -5,7 +5,6 @@ import type { CodeApi } from "../code/api";
 import type { DashboardsApi } from "../dashboards/api";
 import type { ChatPrefs } from "../lib/chat-look";
 import type { OnboardingStepId } from "../lib/onboarding";
-import type { ProviderId } from "../lib/providers";
 import type { LegacyPrefsPatch, LodiPrefs, LodiPrefsPatch } from "../lib/right-hand-prefs";
 import type { Seat } from "../lib/seat";
 import type { ServerRelease } from "../lib/server-release";
@@ -16,6 +15,8 @@ import type {
   ViewConnect,
   ViewConnectAi,
   ViewConnectReturn,
+  ViewHaveUse,
+  ViewKey,
   ViewPlan,
   ViewScreen,
   ViewSecret,
@@ -649,8 +650,18 @@ export interface ApiClient {
     /** Not now: an agent's request goes on without it. Ends the page. */
     declineSecret(session: string): Promise<void>;
     connectAi(session: string): Promise<ViewConnectAi>;
-    /** Adds the workspace's API key, checked with its provider first, and ends the page. */
-    saveKey(session: string, input: { provider: ProviderId; apiKey: string }): Promise<{ keyHint: string }>;
+    /**
+     * Adds the workspace's API key or its own endpoint, checked first, puts it where the app's connect flow would, and
+     * ends the page.
+     */
+    saveKey(session: string, input: ViewKey): Promise<Credential & { checks?: EndpointCheck[] }>;
+    /** What a workspace's own endpoint lists, before it is saved. */
+    endpointModels(
+      session: string,
+      input: { style: EndpointStyle; baseURL: string; apiKey?: string },
+    ): Promise<{ baseURL: string; models: { id: string; label?: string }[]; error?: string }>;
+    /** Uses a row of what the person already has (`ViewConnectAi.have`), and ends the page. */
+    pickHave(session: string, input: ViewHaveUse): Promise<{ label: string }>;
     /** Begins a plan's sign-in on the workspace's computer. `view.no_computer` (409) where there is none. */
     beginSignIn(session: string, input: ViewSignIn): Promise<AccountLoginStart>;
     /** Gives up on one of the page's sign-ins (by the id `beginSignIn` gave): the computer stops it. */

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createMemoryRateLimiter } from "@agenteschat/adapters";
+import { ACCOUNTS_PROTOCOL, createMemoryRateLimiter } from "@agenteschat/adapters";
 import { eq, schema } from "@agenteschat/db";
 import type { ModelRequest } from "@agenteschat/providers";
 import {
@@ -8,6 +8,7 @@ import {
   approvalViewLinks,
   claimLink,
   confirmLink,
+  connectAiViewLinks,
   createSetupToolSource,
   createSurfaceViewToolSource,
   decideViewApproval,
@@ -21,15 +22,19 @@ import {
   notifyApproval,
   openPersonAgentDm,
   openSurfaceView,
+  pickViewHave,
   postFromSurface,
   queueSurfaceDelivery,
   setSurface,
+  settleViewKey,
   surfaceViewSession,
   viewApprovalPage,
   viewConnectAiPage,
   viewConnectPage,
+  viewHave,
 } from "../src";
 import { addMember, type Fixture, setup } from "./fixtures";
+import { pairMachine } from "./machine-fixtures";
 
 const { approvals, agentRuns, agentRunSteps, surfaceDeliveries, notifications } = schema;
 
@@ -388,5 +393,100 @@ describe("approval pages", () => {
     const [nudge] = await list({ pages: true, nudges: true });
     expect(nudge?.views.map((v) => [v.kind, v.title])).toEqual([["approval", "Aprovar ou recusar um pedido"]]);
     expect(JSON.stringify(nudge)).not.toContain("Deploy to prod");
+  });
+});
+
+describe("a connect_ai page offers what the app's Connect an AI does", () => {
+  const ACCOUNT = "0193dddd-0000-4000-8000-0000000000a1";
+
+  /** A page a no-AI card offers for Dev, opened, with a second key in the workspace (OpenAI's). */
+  async function forDev() {
+    await start();
+    const linkId = await link();
+    const card = { id: crypto.randomUUID(), agentId: f.agent.id };
+    const [minted] = await connectAiViewLinks(f.db, f.org.id, { id: linkId, userId: f.owner.id }, card, "en");
+    const [row] = await f.db
+      .select()
+      .from(schema.providerCredentials)
+      .where(eq(schema.providerCredentials.id, f.credential.id));
+    if (!row || !minted) throw new Error("fixture");
+    const [openai] = await f.db
+      .insert(schema.providerCredentials)
+      .values({ ...row, id: crypto.randomUUID(), provider: "openai", label: "Team OpenAI" })
+      .returning();
+    if (!openai) throw new Error("no key");
+    return { page: await open(minted.url), openai };
+  }
+  const agentRow = async (id = f.agent.id) =>
+    (await f.db.select().from(schema.agents).where(eq(schema.agents.id, id)))[0];
+
+  test("a key saved there goes on the agent it was offered for, with a model the key runs", async () => {
+    const { page, openai } = await forDev();
+    await settleViewKey({ db: f.db, pubsub: f.pubsub }, page.view, {
+      id: openai.id,
+      provider: "openai",
+      label: "Team OpenAI",
+    });
+    expect(await agentRow()).toMatchObject({ brain: "model", credentialId: openai.id, model: "auto" });
+  });
+
+  test("offered by the right hand, a key saved there is the workspace's AI", async () => {
+    await start();
+    await link();
+    await fromSurface("conecta uma ia", "in-1");
+    const [delivery] = await list();
+    const { view } = await open(delivery?.views[0]?.url ?? "");
+    const lodi = await lodiFor(f.db, f.org.id);
+    await f.db
+      .update(schema.agents)
+      .set({ credentialId: null })
+      .where(eq(schema.agents.id, lodi?.id ?? ""));
+    await settleViewKey({ db: f.db, pubsub: f.pubsub }, view, f.credential);
+    expect((await agentRow(lodi?.id))?.credentialId).toBe(f.credential.id);
+  });
+
+  test("the agent's accounts and the workspace's keys are listed, and one tap uses an account, then the page ends", async () => {
+    const { page } = await forDev();
+    const paired = await pairMachine({ db: f.db, pubsub: f.pubsub }, f.owner.id, f.org.id, {
+      name: "mac",
+      protocol: ACCOUNTS_PROTOCOL,
+      exec: true,
+    });
+    await f.db
+      .update(schema.machines)
+      .set({ executors: { claude: { version: "2.1.304", loggedIn: true }, detectedAt: new Date().toISOString() } })
+      .where(eq(schema.machines.id, paired.machineId));
+    await f.db.update(schema.agents).set({ machineId: paired.machineId }).where(eq(schema.agents.id, f.agent.id));
+    await f.db.insert(schema.machineAccounts).values({
+      id: ACCOUNT,
+      orgId: f.org.id,
+      machineId: paired.machineId,
+      kind: "claude_code",
+      label: "Work Claude",
+      status: "active",
+      createdBy: f.owner.id,
+    });
+    const have = await viewHave({ db: f.db }, page.view);
+    expect(have?.accounts.map((a) => a.id)).toEqual([ACCOUNT]);
+    expect(have?.keys.map((k) => k.label).sort()).toEqual(["Team OpenAI", "main"]);
+
+    // Only what the page lists: someone else's key id is refused.
+    const deps = { db: f.db, pubsub: f.pubsub };
+    expect(await codeOf(pickViewHave(deps, page.secret, page.view, { credentialId: crypto.randomUUID() }))).toBe(
+      "view.not_allowed",
+    );
+    expect(await pickViewHave(deps, page.secret, page.view, { account: ACCOUNT })).toEqual({ label: "Work Claude" });
+    expect(await agentRow()).toMatchObject({ brain: "claude_code", brainAccountId: ACCOUNT });
+    expect(await codeOf(surfaceViewSession(f.db, page.secret))).toBe("view.gone");
+  });
+
+  test("a workspace key the person already has goes on the agent, and the page ends", async () => {
+    const { page, openai } = await forDev();
+    const used = await pickViewHave({ db: f.db, pubsub: f.pubsub }, page.secret, page.view, {
+      credentialId: openai.id,
+    });
+    expect(used).toEqual({ label: "Team OpenAI" });
+    expect(await agentRow()).toMatchObject({ credentialId: openai.id, model: "auto" });
+    expect(await codeOf(surfaceViewSession(f.db, page.secret))).toBe("view.gone");
   });
 });

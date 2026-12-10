@@ -779,7 +779,17 @@ export function createHttpApi(options: TransportOptions = {}): HttpApi {
       declineSecret: (session) => request<void>("/api/app/view/secret/decline", { json: {}, ...viewSession(session) }),
       connectAi: (session) => request<ViewConnectAi>("/api/app/view/connect-ai", viewSession(session)),
       saveKey: (session, input) =>
-        request<{ keyHint: string }>("/api/app/view/connect-ai/key", { json: input, ...viewSession(session) }),
+        request<Credential & { checks?: EndpointCheck[] }>("/api/app/view/connect-ai/key", {
+          json: input,
+          ...viewSession(session),
+        }),
+      endpointModels: (session, input) =>
+        request<{ baseURL: string; models: { id: string; label?: string }[]; error?: string }>(
+          "/api/app/view/connect-ai/endpoint-models",
+          { json: input, ...viewSession(session) },
+        ),
+      pickHave: (session, input) =>
+        request<{ label: string }>("/api/app/view/connect-ai/use", { json: input, ...viewSession(session) }),
       beginSignIn: (session, input) =>
         request<AccountLoginStart>("/api/app/view/connect-ai/sign-in", { json: input, ...viewSession(session) }),
       cancelSignIn: (session, loginId) =>

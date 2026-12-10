@@ -1808,12 +1808,18 @@ export function useWidenAudience(orgId: string, agentId: string) {
 }
 
 /** `silent`: the caller shows a failure itself (a refused key, in its dialog with the way to fix it). */
-export function useAddCredential(orgId: string, silent = false) {
+export function useAddCredential(
+  orgId: string,
+  silent = false,
+  /** Where the key is saved instead of the app's own routes (a page opened from the outside chat). */
+  agents?: Pick<ApiClient["agents"], "addCredential">,
+) {
   const api = useApi();
   const qc = useQueryClient();
+  const calls = agents ?? api.agents;
   return useMutation({
     meta: { silent },
-    mutationFn: (input: Parameters<ApiClient["agents"]["addCredential"]>[1]) => api.agents.addCredential(orgId, input),
+    mutationFn: (input: Parameters<ApiClient["agents"]["addCredential"]>[1]) => calls.addCredential(orgId, input),
     onSuccess: () => {
       // An OpenRouter key brings its models into the pickers.
       void qc.invalidateQueries({ queryKey: keys.models });
@@ -1823,11 +1829,15 @@ export function useAddCredential(orgId: string, silent = false) {
 }
 
 /** What an endpoint lists before it is saved (ADR 0146). */
-export function useEndpointModels(orgId: string) {
+export function useEndpointModels(
+  orgId: string,
+  /** Where the endpoint is read instead of the app's own routes (a page opened from the outside chat). */
+  agents?: Pick<ApiClient["agents"], "endpointModels">,
+) {
   const api = useApi();
+  const calls = agents ?? api.agents;
   return useMutation({
-    mutationFn: (input: Parameters<ApiClient["agents"]["endpointModels"]>[1]) =>
-      api.agents.endpointModels(orgId, input),
+    mutationFn: (input: Parameters<ApiClient["agents"]["endpointModels"]>[1]) => calls.endpointModels(orgId, input),
   });
 }
 

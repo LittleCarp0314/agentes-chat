@@ -4,9 +4,9 @@ import { createContext, useContext } from "react";
 import { useOrgIfAny } from "@/components/org-context";
 
 /**
- * Where a plan's sign-in (`AddAccount`) runs outside a signed-in workspace: a page opened from the outside chat, whose
- * calls carry its own session and reach only its one computer. Absent: the app's own routes, in the workspace's
- * context.
+ * Where the connect-AI steps (`AddAccount`, `EndpointForm`) run outside a signed-in workspace: a page opened from the
+ * outside chat, whose calls carry its own session and reach only its one computer and its own key. Absent: the app's
+ * own routes, in the workspace's context.
  */
 export interface SignInHost {
   orgId: string;
@@ -14,6 +14,8 @@ export interface SignInHost {
     ApiClient["machines"],
     "beginAccountLogin" | "cancelAccountLogin" | "sendAccountCode" | "accountLogin"
   >;
+  /** "Outro provedor": its models read and the endpoint saved. */
+  agents: Pick<ApiClient["agents"], "addCredential" | "endpointModels">;
   /** The computer's system, read here in place of the workspace's list of computers. */
   os: string | null;
 }

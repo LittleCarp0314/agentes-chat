@@ -437,6 +437,8 @@ const APP_ONLY: Record<string, string> = {
   "POST /agents/:agentId/desktop/takeover": AT_THE_DEVICE,
   "POST /api/app/view/approval/decide": AT_THE_DEVICE,
   "POST /api/app/view/connect-ai/key": AT_THE_DEVICE,
+  "POST /api/app/view/connect-ai/endpoint-models": AT_THE_DEVICE,
+  "POST /api/app/view/connect-ai/use": AT_THE_DEVICE,
   "POST /api/app/view/connect-ai/sign-in": AT_THE_DEVICE,
   "DELETE /api/app/view/connect-ai/sign-in": AT_THE_DEVICE,
   "POST /api/app/view/connect/database": AT_THE_DEVICE,

@@ -30,20 +30,17 @@ export function ProviderSelect<V extends string>(props: Omit<SearchSelectProps<V
   );
 }
 
-/** Whose API key: the makers, the most used first, then "Outro provedor" (ADR 0146) unless `custom` is false. */
+/** Whose API key: the makers, the most used first, then "Outro provedor" (ADR 0146). */
 export function ProviderKeySelect({
   value,
   onChange,
   id,
   disabled,
-  custom = true,
 }: {
   value: ProviderId | typeof CUSTOM_PROVIDER;
   onChange: (provider: ProviderId | typeof CUSTOM_PROVIDER) => void;
   id?: string;
   disabled?: boolean;
-  /** False where no endpoint form can follow: a page opened from the outside chat, which has the server fetch nothing. */
-  custom?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -55,16 +52,12 @@ export function ProviderKeySelect({
       {...(disabled ? { disabled } : {})}
       options={[
         ...PROVIDERS.map((p) => ({ value: p.id, label: p.label, leading: <ProviderLogo id={p.id} size="xs" /> })),
-        ...(custom
-          ? [
-              {
-                value: CUSTOM_PROVIDER as typeof CUSTOM_PROVIDER,
-                label: t("endpoint.option"),
-                description: t("endpoint.optionSub"),
-                leading: <ProviderLogo id={CUSTOM_PROVIDER} size="xs" />,
-              },
-            ]
-          : []),
+        {
+          value: CUSTOM_PROVIDER,
+          label: t("endpoint.option"),
+          description: t("endpoint.optionSub"),
+          leading: <ProviderLogo id={CUSTOM_PROVIDER} size="xs" />,
+        },
       ]}
     />
   );

@@ -2020,9 +2020,33 @@ export function createFakeHttpApi(state: FakeState): Omit<HttpApi, FakedParts> {
           return connectAi;
         },
         saveKey: async (session, input) => {
-          log("views.saveKey", { provider: input.provider, apiKey: "<typed>" });
+          log("views.saveKey", {
+            provider: input.provider,
+            apiKey: "<typed>",
+            ...(input.label ? { label: input.label } : {}),
+          });
           Object.assign(page(session), { ended: true, done: true });
-          return { keyHint: input.apiKey.slice(-4) };
+          const checks = input.endpoint?.models.map((m) => ({ model: m.id, check: "ok" as const }));
+          return {
+            id: "cred-view",
+            provider: input.provider,
+            label: input.label ?? input.provider,
+            keyHint: input.apiKey.slice(-4),
+            ...(input.endpoint ? { endpoint: input.endpoint } : {}),
+            createdAt: NOW.toISOString(),
+            revokedAt: null,
+            ...(checks ? { checks } : {}),
+          };
+        },
+        endpointModels: async (session, input) => {
+          log("views.endpointModels", { ...input, apiKey: "<typed>" });
+          page(session);
+          return { baseURL: input.baseURL, models: [{ id: "llama-3-70b" }] };
+        },
+        pickHave: async (session, input) => {
+          log("views.pickHave", input);
+          Object.assign(page(session), { ended: true, done: true });
+          return { label: "Plan account" };
         },
         beginSignIn: async (session, input) => {
           log("views.beginSignIn", input);

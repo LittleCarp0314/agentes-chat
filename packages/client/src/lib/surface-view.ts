@@ -4,15 +4,16 @@ import type {
   AccountLoginStatus,
   AiComputer,
   Approval,
+  Credential,
   DesktopStatus,
   IssueActivity,
   IssuePriority,
   IssueStatus,
+  MachineAccount,
   MachineAccountKind,
   SecretBox,
   SecretRequest,
 } from "../api/types";
-import type { ProviderId } from "./providers";
 
 /*
  * A page opened from a link in an outside chat (the server's `/api/app/view/*`): what it shows and how it asks for
@@ -165,9 +166,25 @@ export interface ViewConnectAi {
   agents: string[];
   /** The computer a plan signs in on, as "Contas de IA" lists it; null where there is none. */
   computer: ViewComputer | null;
+  /** What the person already has for the offered agents, as `existingAi` reads it; null where they may not choose. */
+  have: ViewHave | null;
   surface: string;
   backUrl: string;
 }
+
+/** The first offered agent's accounts and the workspace's keys the person may give it (`ViewConnectAi.have`). */
+export interface ViewHave {
+  accounts: MachineAccount[];
+  account: string | null;
+  canUseOthersPlans: boolean;
+  keys: Credential[];
+}
+
+/** What a `connect_ai` page saves, as the app's key and "Outro provedor" forms do; a maker's key needs no `label`. */
+export type ViewKey = Omit<Parameters<HttpApi["agents"]["addCredential"]>[1], "label"> & { label?: string };
+
+/** A row of `ViewHave` a `connect_ai` page uses: an account (`move`: taken from the agent on it), or a key. */
+export type ViewHaveUse = { account: string; move?: boolean } | { credentialId: string };
 
 export type ViewComputer = Pick<
   AiComputer,
@@ -238,7 +255,9 @@ export function viewApiOf(views: HttpApi["views"], session: string) {
     answerSecret: (input: { box: SecretBox; keep?: ViewSecretValue }) => views.answerSecret(session, input),
     declineSecret: () => views.declineSecret(session),
     connectAi: () => views.connectAi(session),
-    saveKey: (input: { provider: ProviderId; apiKey: string }) => views.saveKey(session, input),
+    saveKey: (input: ViewKey) => views.saveKey(session, input),
+    endpointModels: (input: Parameters<HttpApi["agents"]["endpointModels"]>[1]) => views.endpointModels(session, input),
+    pickHave: (input: ViewHaveUse) => views.pickHave(session, input),
     beginSignIn: (input: ViewSignIn) => views.beginSignIn(session, input),
     cancelSignIn: (loginId: string) => views.cancelSignIn(session, loginId),
     sendSignInCode: (loginId: string, box: SecretBox) => views.sendSignInCode(session, loginId, box),

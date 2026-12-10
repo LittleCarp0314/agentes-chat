@@ -38,8 +38,9 @@ import {
   SettingNote,
   Spinner,
 } from "@agenteschat/ui";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useContext, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SignInHostContext } from "./sign-in-host";
 
 /**
  * "Outro provedor" (ADR 0146): a workspace's own OpenAI- or Anthropic-compatible endpoint. The admin names it, picks
@@ -82,8 +83,9 @@ export function EndpointForm({
   };
   const searching = draft.models.length > ENDPOINT_SEARCH_FROM;
   const shown = searching ? modelsShown(draft.models, query, pinned) : draft.models;
-  const list = useEndpointModels(orgId);
-  const add = useAddCredential(orgId);
+  const host = useContext(SignInHostContext);
+  const list = useEndpointModels(orgId, host?.agents);
+  const add = useAddCredential(orgId, false, host?.agents);
   const change = useSetEndpointModels(orgId);
   const editing = credential !== undefined;
   const set = (patch: Partial<EndpointDraft>) => setDraft((d) => ({ ...d, ...patch }));

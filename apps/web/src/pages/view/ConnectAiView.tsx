@@ -1,7 +1,9 @@
 import type { AiComputer } from "@agenteschat/client";
 import { ApiError, useHealth } from "@agenteschat/client";
+import { existingAi, pickable } from "@agenteschat/client/lib/ai-accounts";
 import { CUSTOM_PROVIDER } from "@agenteschat/client/lib/endpoints";
 import { errorText, keyRefusal } from "@agenteschat/client/lib/errors";
+import { agentGrammar } from "@agenteschat/client/lib/grammar";
 import {
   type AiChoice,
   dimmedLine,
@@ -17,22 +19,24 @@ import {
 import { isPlanId } from "@agenteschat/client/lib/plans";
 import { providerGuess } from "@agenteschat/client/lib/providers";
 import type { ViewApi, ViewConnectAi } from "@agenteschat/client/lib/surface-view";
-import { Button, Card, ProviderLogo, SettingNote } from "@agenteschat/ui";
+import { Button, Card, Dialog, DialogBody, ProviderLogo, SettingNote } from "@agenteschat/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AddAccount } from "@/components/ai/AddAccountFlow";
 import { AiPicker, type KeyDraft, KeyPanel, PanelHead } from "@/components/ai/ConnectAiSteps";
+import { EndpointForm } from "@/components/ai/EndpointForm";
 import { type SignInHost, SignInHostContext } from "@/components/ai/sign-in-host";
-import { ProviderKeySelect } from "@/components/ProviderKey";
+import { ConnectHave, haveId } from "@/components/arrival/ConnectHave";
+import { KeyRefused, ProviderKeySelect } from "@/components/ProviderKey";
 import { useToast } from "@/lib/toast";
 import { ConnectedSaid, Said } from "./Said";
 
 /**
- * A `connect_ai` view (ADR 0187 §12): the app's own "Conectar uma IA", on the page's session. Every plan the app signs
- * in (`AiPicker`, then `AddAccount` on the workspace's computer, its code sealed here to the computer's key), or the
- * workspace's API key of any maker (`KeyPanel`), checked and sealed on our server. Nothing typed enters the chat. Only
- * "Outro provedor" stays in the app: its form has the server fetch an address typed on the page.
+ * A `connect_ai` view (ADR 0187 §12): the app's own "Conectar uma IA", on the page's session. What the person already
+ * has first (`ConnectHave`, used in one tap), then every plan the app signs in (`AiPicker`, then `AddAccount` on the
+ * workspace's computer, its code sealed here to the computer's key), or the workspace's API key of any maker or its own
+ * endpoint (`KeyPanel`, `EndpointForm`), checked and sealed on our server. Nothing typed enters the chat.
  */
 export function ConnectAiView({
   api,
@@ -111,6 +115,42 @@ function ConnectAiForm({
     setRefused(null);
     save.mutate({ provider: draft.provider, apiKey: draft.apiKey.trim() });
   };
+  // What the person already has, as the app lists it for one agent: rows that ask for one more sign-in of an account
+  // stay in the app, since the page begins none but new ones.
+  const rows = useMemo(
+    () =>
+      data.have
+        ? existingAi(data.have, data.have.keys).filter(
+            (r) => r.kind === "key" || (r.act !== "also" && r.act !== "again"),
+          )
+        : [],
+    [data.have],
+  );
+  const [haveAll, setHaveAll] = useState(false);
+  const [haveRefused, setHaveRefused] = useState<ReturnType<typeof keyRefusal>>(null);
+  const use = useMutation({
+    meta: { silent: true },
+    gcTime: 0,
+    mutationFn: api.pickHave,
+    onSuccess: onDone,
+    onError: (error) => {
+      if (pageEnded(error)) return onError(error);
+      const refusal = keyRefusal(t, error);
+      setHaveRefused(refusal);
+      if (!refusal) toast.show(errorText(t, error, i18n.language), "error");
+    },
+  });
+  const pickRow = (id: string) => {
+    const r = rows.find((x) => haveId(x) === id);
+    if (!r || use.isPending) return;
+    setHaveAll(false);
+    setHaveRefused(null);
+    use.mutate(
+      r.kind === "key"
+        ? { credentialId: r.key.id }
+        : { account: r.choice.login.id, ...(r.act === "move" ? { move: true } : {}) },
+    );
+  };
   // The page's one computer, read by the app's own gate: what can sign in there, and what doesn't run on its system.
   const { computer } = data;
   const edition = useHealth().data?.edition ?? null;
@@ -126,6 +166,10 @@ function ConnectAiForm({
     return {
       orgId,
       os: computer?.os ?? null,
+      agents: {
+        addCredential: (_org, input) => ends(api.saveKey(input)),
+        endpointModels: (_org, input) => ends(api.endpointModels(input)),
+      },
       machines: {
         beginAccountLogin: (_org, _machine, kind, options) =>
           ends(api.beginSignIn({ kind, ...(options?.provider ? { provider: options.provider } : {}) })),
@@ -141,6 +185,42 @@ function ConnectAiForm({
     : t("surface.view.connectAi.lead");
   const plan = choice === "key" ? null : choice;
   const gate = plan ? gateOf(plan) : null;
+  const dims = (c: PlanChoice) => gateDims(gateOf(c));
+  const [one] = data.agents;
+  const haveList = (all: boolean) => (
+    <ConnectHave
+      rows={rows}
+      agentName={one ?? ""}
+      value={undefined}
+      onChange={pickRow}
+      dims={dims}
+      all={all}
+      onAll={() => setHaveAll(true)}
+      disabled={use.isPending}
+      acts
+    />
+  );
+  const have = pickable(rows).length > 0 && (
+    <>
+      <p className="ai-picker__or">
+        {one && data.agents.length === 1 ? t("connectAi.have.pickLine", agentGrammar(one)) : t("connectAi.have.title")}
+      </p>
+      {haveList(false)}
+      <Dialog
+        open={haveAll}
+        onOpenChange={setHaveAll}
+        title={t("connectAi.chat.allTitle")}
+        closeLabel={t("common.close")}
+      >
+        {haveAll && <DialogBody>{haveList(true)}</DialogBody>}
+      </Dialog>
+      {haveRefused && <KeyRefused refusal={haveRefused} />}
+      {rows.some((r) => r.kind === "account" && r.act === "use" && !r.choice.login.mine) && (
+        <p className="ai-picker__or ai-picker__or--note">{t("agentPage.work.brain.accountOthers")}</p>
+      )}
+      <p className="ai-picker__or">{t("connectAi.have.other")}</p>
+    </>
+  );
   const panel = !plan ? (
     <KeyPanel
       draft={draft}
@@ -149,6 +229,7 @@ function ConnectAiForm({
       refused={refused}
       saving={save.isPending}
       onSave={saveKey}
+      endpoint={<EndpointForm orgId={orgId} onDone={onDone} />}
     />
   ) : (
     <Card as="section" className="ai-panel ai-panel--plan" aria-label={planTitle(t, plan)}>
@@ -182,15 +263,15 @@ function ConnectAiForm({
         <AiPicker
           choice={choice}
           onPick={setChoice}
-          busy={save.isPending}
-          dims={(c) => gateDims(gateOf(c))}
+          busy={save.isPending || use.isPending}
+          have={() => have}
+          dims={dims}
           offSystem={(c) => planOffSystem(t, gateOf(c))}
           panel={panel}
           keySelect={
             data.canKey && (
               <ProviderKeySelect
                 value={draft.provider}
-                custom={false}
                 disabled={save.isPending}
                 onChange={(provider) => setDraft((d) => ({ ...d, provider }))}
               />

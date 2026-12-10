@@ -49,6 +49,10 @@ const reply = (req: ModelRequest) => {
           : last.includes("guarda a chave")
             ? { view: "secret", secret: { kind: "key", title: "Stripe", keyName: "STRIPE_TEST_KEY" } }
             : null;
+  if (last.includes("conecta um plano pro dev")) {
+    const input = { what: "claude", agents: ["dev"], why: "Para pensar." };
+    return { chunks: [], toolUses: [{ name: "offer_connect_ai", input }] };
+  }
   if (last.includes("conecta uma ia")) {
     const input = { what: "api_key", provider: "openai", why: "Para pensar." };
     return { chunks: [], toolUses: [{ name: "offer_connect_ai", input }] };
@@ -427,9 +431,11 @@ test("the app's OpenAPI document names the page's routes, each behind the page's
     "/app/view/board",
     "/app/view/connect",
     "/app/view/connect-ai",
+    "/app/view/connect-ai/endpoint-models",
     "/app/view/connect-ai/key",
     "/app/view/connect-ai/sign-in",
     "/app/view/connect-ai/sign-in/code",
+    "/app/view/connect-ai/use",
     "/app/view/connect/complete",
     "/app/view/connect/database",
     "/app/view/connect/start",
@@ -573,7 +579,9 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
     page("/connect-ai/key", { session: second.session, json: { provider: "openai", apiKey: OTHER } }),
   ]);
   const body = await saved.text();
-  expect([saved.status, body]).toEqual([200, JSON.stringify({ provider: "openai", keyHint: KEY.slice(-4) })]);
+  expect(saved.status).toBe(200);
+  expect(JSON.parse(body)).toMatchObject({ provider: "openai", label: "OpenAI", keyHint: KEY.slice(-4) });
+  expect(body).not.toContain(KEY);
   expect(await codeOf(lost)).toEqual([404, "view.gone"]);
   expect(await codeOf(await page("/connect-ai/key", { session, json: { provider: "openai", apiKey: KEY } }))).toEqual([
     404,
@@ -603,6 +611,39 @@ test("a connect_ai page: listed only with pages=true, its key checked and kept, 
     "OpenAI está conectado. Nada do que você digitou lá passou por esta conversa.",
   );
   await bridge("/deliveries/taken", { json: { sent: after.map((d) => d.id), unsent: [] } });
+});
+
+test("a connect_ai page lists the keys the person already has, and one tap puts the agent offered on one", async () => {
+  const SPARE = `sk-proj-${"FAKESPAR".repeat(6)}`;
+  const added = await owner(`/api/app/organizations/${org.orgId}/credentials`, {
+    json: { provider: "openai", label: "Spare OpenAI", apiKey: SPARE },
+  });
+  const spare = (await added.json()) as { id: string };
+  const [delivery] = await askPages("conecta um plano pro dev");
+  const res = await page("/open", { json: { token: tokenOf(delivery?.views?.[0]?.url) } });
+  const { session } = (await res.json()) as { session: string };
+  const shown = await page("/connect-ai", { session });
+  const text = await shown.text();
+  expect(text).not.toContain(SPARE);
+  const { have } = JSON.parse(text) as { have: { keys: { id: string; label: string }[] } | null };
+  expect(have?.keys.map((k) => k.label)).toContain("Spare OpenAI");
+  // Only a row the page lists, and only on a connect_ai page.
+  expect(await codeOf(await page("/connect-ai/use", { session, json: { credentialId: crypto.randomUUID() } }))).toEqual(
+    [403, "view.not_allowed"],
+  );
+  const used = await page("/connect-ai/use", { session, json: { credentialId: spare.id } });
+  expect([used.status, await used.json()]).toEqual([200, { label: "Spare OpenAI" }]);
+  const [dev] = await t.db
+    .select()
+    .from(schema.agents)
+    .where(and(eq(schema.agents.orgId, org.orgId), eq(schema.agents.handle, "dev")));
+  expect([dev?.brain, dev?.credentialId]).toEqual(["model", spare.id]);
+  expect(await codeOf(await page("/connect-ai", { session }))).toEqual([404, "view.gone"]);
+  const { deliveries } = (await (await bridge("/deliveries?pages=true")).json()) as { deliveries: Listed[] };
+  expect(deliveries.map((d) => d.text)).toContain(
+    "Spare OpenAI está conectado. Nada do que você digitou lá passou por esta conversa.",
+  );
+  await bridge("/deliveries/taken", { json: { sent: deliveries.map((d) => d.id), unsent: [] } });
 });
 
 test("a connect page: the provider's return lands on /v/connect with what it sent, finished only by the page that started it", async () => {

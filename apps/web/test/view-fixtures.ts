@@ -258,6 +258,7 @@ export const CONNECT_AI: ViewConnectAi = {
   canKey: true,
   agents: ["Ada", "Atlas"],
   computer: VIEW_COMPUTER,
+  have: null,
   ...BACK,
 };
 

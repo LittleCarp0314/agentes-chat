@@ -477,13 +477,22 @@ socket); web `pages/view/*` at `/v`; the trackpad and its camera in `packages/cl
   - `connect_ai`: `offer_connect_ai` on the surface turn itself sends this page instead of being refused. Amended
     2026-12-09: the page is the app's own "Conectar uma IA" (`AiPicker`, `KeyPanel`, `AddAccount` on the page's
     session through `SignInHostContext`), with every plan the app signs in (Claude, ChatGPT, Gemini, Grok, Cursor,
-    Devin, OpenCode, the coding plans' keys) and every maker's key, but "Outro provedor", whose form has the server
-    fetch an address typed on the page. It signs in through the CLI on the computer of the first agent offered, else
+    Devin, OpenCode, the coding plans' keys), every maker's key and "Outro provedor" (`EndpointForm`, its models read
+    with `POST /view/connect-ai/endpoint-models` under the app's endpoint rules: on Cloud public https addresses
+    alone). It signs in through the CLI on the computer of the first agent offered, else
     the first of the workspace's the person may use (`POST …/account-logins` as that person, `kind` and `provider` as
     there; a code or a plan's key sealed in the browser to the computer's key; `DELETE /view/connect-ai/sign-in`
     stops it), and moves the agents offered onto the account (`PUT …/brain`, their own rights).
-    Or it adds the workspace's API key (`createCredential`, `manage_credentials`, checked with the provider first; the
-    first key becomes the default). The key is in one request body and the sealed row alone.
+    Or it adds the workspace's API key or its own endpoint (`createCredential`, `manage_credentials`, checked with
+    the provider first, an endpoint's models tested; the first key becomes the default), settled as the app's
+    `settleSavedKey` settles one: on the team's right hand among the agents offered (the workspace's AI), else on the
+    one agent offered, else made the default only where the default can't think. The key is in one request body and
+    the sealed row alone. Before the new ways, the page lists what the person already has for the first agent offered,
+    as the app's Connect an AI does (`GET …/brain` accounts and, for `manage_credentials`, the workspace's keys; for
+    several agents only accounts that serve all of their owner's agents, and no key), and one tap uses a row
+    (`POST /view/connect-ai/use`, `PUT …/brain` or the key tried first, then put on the agent). Rows that sign an
+    account in once more stay in the app, since the page begins only new sign-ins. Each acting route claims the page
+    before it changes an agent, so two pages of one link never both do.
   - `connect`: `offer_connect_app` on the surface turn sends this page for a catalog connector or a
     one-click server (a member's own where they can't connect it for the team), and for Gmail, Outlook or a Postgres
     database named in words. The page starts the app's own sign-in with its return set to `/v/connect` (`returnTo: "view:"`,

@@ -18,6 +18,8 @@ import {
   finishHandoff,
   type HandoffDeps,
   isViewReturn,
+  listCredentials,
+  listEndpoint,
   markViewControl,
   mcpPreset,
   memoryJudging,
@@ -26,9 +28,11 @@ import {
   offersCatalog,
   openSurfaceView,
   peekOAuthState,
+  pickViewHave,
   SURFACE_VIEW_KINDS,
   type SurfaceViewSession,
   saveViewSecret,
+  settleViewKey,
   signInComputer,
   signsInByOAuth,
   startComposioConnect,
@@ -43,6 +47,7 @@ import {
   viewBoard,
   viewConnectAiPage,
   viewConnectPage,
+  viewHave,
   viewPlan,
   viewSecretPage,
   viewSignInCode,
@@ -54,15 +59,26 @@ import { createRoute, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import { requestLimitIp } from "../../http/client-ip";
 import { apiError, errorResponse } from "../../http/errors";
+import { endpointChecks, endpointNet } from "./agents";
 import { Approval } from "./approvals";
 import { BrowserHandoff } from "./browser";
 import { afterOAuthConnected, customDepsOf } from "./connectors-custom";
 import { type AppDeps, body, createAppRouter, errors, json, keyTester, noContent } from "./context";
+import { credentialOut, modelIn } from "./credential-view";
 import { DbTestError, databaseDepsOf } from "./databases";
 import { DesktopStatus } from "./desktop";
 import { AccountLogin, AccountLoginStatus } from "./machine-accounts";
 import { mailDepsOf } from "./mail";
-import { AccountKind, BrainUnavailable, ProviderId } from "./schemas";
+import {
+  AccountKind,
+  BrainUnavailable,
+  Credential,
+  EndpointCheck,
+  EndpointModel,
+  EndpointStyle,
+  MachineAccount,
+  ProviderId,
+} from "./schemas";
 import { SecretBox, SecretRequest } from "./secrets";
 import { SecretToVaultInput, vaultCall, vaultDepsOf } from "./vault";
 
@@ -230,6 +246,18 @@ const ConnectAiPage = z
       .openapi({
         description:
           "The computer a plan signs in on, as `GET …/ai-accounts` lists it: the first offered agent's, else the first the person may use. Null: none.",
+      }),
+    have: z
+      .object({
+        accounts: z.array(MachineAccount),
+        account: z.uuid().nullable().openapi({ description: "The account the first offered agent thinks with now." }),
+        canUseOthersPlans: z.boolean(),
+        keys: z.array(Credential).openapi({ description: "The workspace's live keys, for `manage_credentials` only." }),
+      })
+      .nullable()
+      .openapi({
+        description:
+          "What the person already has for the offered agents, as Connect an AI lists it for one agent (`GET …/agents/{agentId}/brain` and `GET …/credentials`): for several agents, only accounts that think for all of their owner's agents and no key. Null: they may not choose the agent's AI.",
       }),
     ...BackFields,
   })
@@ -540,6 +568,7 @@ export function viewRoutes(deps: AppDeps) {
     const view = await surfaceViewSession(db, secret);
     return view.kind === kind ? { secret, view } : null;
   };
+  const keyWrappers = [adapters.keyWrapper, ...adapters.legacyKeyWrappers];
   const hubDeps = () => {
     const hub = deps.extras?.sandbox?.machines?.hub;
     if (!hub) throw new NotFoundError("Agent computers are not available on this server");
@@ -558,8 +587,12 @@ export function viewRoutes(deps: AppDeps) {
     async (c) => {
       const page = await pageOf(c, "connect_ai");
       if (!page) return notThis(c);
-      const [shown, computer] = await Promise.all([viewConnectAiPage(db, page.view), signInComputer(db, page.view)]);
-      return c.json({ ...shown, computer }, 200);
+      const [shown, computer, have] = await Promise.all([
+        viewConnectAiPage(db, page.view),
+        signInComputer(db, page.view),
+        viewHave({ db, keyWrappers }, page.view),
+      ]);
+      return c.json({ ...shown, computer, have: have && { ...have, keys: have.keys.map(credentialOut) } }, 200);
     },
   );
 
@@ -569,13 +602,25 @@ export function viewRoutes(deps: AppDeps) {
       path: "/view/connect-ai/key",
       tags,
       ...session,
-      summary: "From a connect_ai page: add the workspace's API key, then the page closes",
+      summary: "From a connect_ai page: add the workspace's API key or its own endpoint, then the page closes",
       description:
-        "As `POST /organizations/{orgId}/credentials`, as the linked person (`manage_credentials`): checked with the provider first, refused there with its code, never stored then. The workspace's first key becomes its default. The right hand says in the outside chat that it is connected. The key is in this body alone. 30 sends per 10 minutes per IP address.",
-      request: { body: body(z.object({ provider: ProviderId, apiKey: z.string().min(1).max(500) })) },
+        "As `POST /organizations/{orgId}/credentials`, as the linked person (`manage_credentials`): checked with the provider first, refused there with its code, never stored then; `custom` (ADR 0146) takes `label` and `endpoint` and answers with one test call per model (`checks`). The workspace's first key becomes its default. Then as the app's connect flow settles a key: on the team's right hand among the agents offered (the workspace's AI), else on the one agent offered, else made the default only where the default can't think. The right hand says in the outside chat that it is connected. The key is in this body alone. 30 sends per 10 minutes per IP address.",
+      request: {
+        body: body(
+          z.object({
+            provider: ProviderId,
+            apiKey: z.string().max(500),
+            label: z.string().trim().min(1).max(80).optional().openapi({ description: "`custom` only: its name." }),
+            endpoint: z
+              .object({ style: EndpointStyle, baseURL: z.string().min(1).max(500), models: z.array(EndpointModel) })
+              .optional()
+              .openapi({ description: "`custom` only: the endpoint's address, API and the models it offers." }),
+          }),
+        ),
+      },
       responses: {
         ...errors,
-        200: json(z.object({ provider: ProviderId, keyHint: z.string() })),
+        200: json(Credential.extend({ checks: z.array(EndpointCheck).optional() })),
         404: gone,
         429: errorResponse("Too many tries (`rate_limited`)"),
       },
@@ -584,10 +629,10 @@ export function viewRoutes(deps: AppDeps) {
       if (await sends(c)) return slowDown(c);
       const page = await pageOf(c, "connect_ai");
       if (!page) return notThis(c);
-      const { provider, apiKey } = c.req.valid("json");
-      if (provider === "custom") return notThis(c);
+      const { provider, apiKey, endpoint, ...named } = c.req.valid("json");
+      if (provider === "custom" && !named.label) throw new ValidationError("An endpoint needs its name");
       const { userId, orgId } = page.view;
-      const label = PROVIDERS[provider].label;
+      const label = named.label ?? PROVIDERS[provider].label;
       const [any] = await db
         .select({ id: schema.providerCredentials.id })
         .from(schema.providerCredentials)
@@ -598,19 +643,113 @@ export function viewRoutes(deps: AppDeps) {
         adapters.keyWrapper,
         userId,
         orgId,
-        { provider, label, apiKey, makeDefault: !any },
+        {
+          provider,
+          label,
+          apiKey,
+          makeDefault: !any,
+          ...(endpoint ? { endpoint: { ...endpoint, models: endpoint.models.map(modelIn) } } : {}),
+        },
         {
           fetch: deps.extras?.http,
+          net: endpointNet(deps),
           verify: (await keyTester(deps, userId))?.verifyKey,
-          keyWrappers: [adapters.keyWrapper, ...adapters.legacyKeyWrappers],
+          keyWrappers,
         },
       );
-      // Another page of the link connected while this key was checked: the link takes one, so this new one goes.
-      await finishConnectView({ db, pubsub: adapters.pubsub }, page.secret, page.view, label).catch(async (e) => {
-        if (!row.reused) await deleteCredential(db, userId, orgId, row.id, { release: true }).catch(() => {});
+      const checks = row.endpoint ? await endpointChecks(deps, userId, orgId, row.id) : undefined;
+      const tested = checks ? ((await listCredentials(db, userId, orgId)).find((k) => k.id === row.id) ?? row) : row;
+      const keyDeps = { db, pubsub: adapters.pubsub };
+      let ours = false;
+      await finishConnectView(keyDeps, page.secret, page.view, label, () => {
+        ours = true;
+        return settleViewKey(keyDeps, page.view, tested);
+      }).catch(async (e) => {
+        // Another page of the link connected while this key was checked: the link takes one, so this new one goes.
+        if (!ours && !row.reused) await deleteCredential(db, userId, orgId, row.id, { release: true }).catch(() => {});
         throw e;
       });
-      return c.json({ provider, keyHint: row.keyHint }, 200);
+      return c.json({ ...credentialOut(row), ...(checks ? { checks } : {}) }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: "post",
+      path: "/view/connect-ai/endpoint-models",
+      tags,
+      ...session,
+      summary: "From a connect_ai page: what a workspace's own endpoint lists, before it is saved",
+      description:
+        "As `POST /organizations/{orgId}/credentials/endpoint-models`, as the linked person (`manage_credentials`): the key is not stored, and on agentes.chat Cloud only public https addresses are reached. 30 sends per 10 minutes per IP address.",
+      request: {
+        body: body(
+          z.object({
+            style: EndpointStyle,
+            baseURL: z.string().min(1).max(500),
+            apiKey: z.string().max(500).optional(),
+          }),
+        ),
+      },
+      responses: {
+        ...errors,
+        200: json(
+          z.object({
+            baseURL: z.string(),
+            models: z.array(z.object({ id: z.string(), label: z.string().optional() })),
+            error: z.string().optional(),
+          }),
+        ),
+        404: gone,
+        429: errorResponse("Too many tries (`rate_limited`)"),
+      },
+    }),
+    async (c) => {
+      if (await sends(c)) return slowDown(c);
+      const page = await pageOf(c, "connect_ai");
+      if (!page) return notThis(c);
+      const { userId, orgId } = page.view;
+      return c.json(await listEndpoint(db, userId, orgId, c.req.valid("json"), endpointNet(deps)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: "post",
+      path: "/view/connect-ai/use",
+      tags,
+      ...session,
+      summary:
+        "From a connect_ai page: use an AI account or a key the person already has (`have`), then the page closes",
+      description:
+        "As the app's Connect an AI uses a row of what the person already has, with their own rights: an account goes on the agents offered as `PUT …/agents/{agentId}/brain` would (`move`: taken from the agent on it, `account.in_use` otherwise); a key is tried first as `POST …/credentials/{credentialId}/check` and goes on the agent as a key saved on this page would. Only a row `GET /view/connect-ai` lists (`view.not_allowed`). The right hand says in the outside chat that it is connected. 30 sends per 10 minutes per IP address.",
+      request: {
+        body: body(
+          z.union([
+            z.object({ account: z.uuid(), move: z.boolean().optional() }),
+            z.object({ credentialId: z.uuid() }),
+          ]),
+        ),
+      },
+      responses: {
+        ...errors,
+        200: json(z.object({ label: z.string() })),
+        404: gone,
+        429: errorResponse("Too many tries (`rate_limited`)"),
+      },
+    }),
+    async (c) => {
+      if (await sends(c)) return slowDown(c);
+      const page = await pageOf(c, "connect_ai");
+      if (!page) return notThis(c);
+      const gateway = await keyTester(deps, page.view.userId);
+      const used = await pickViewHave(
+        { db, pubsub: adapters.pubsub, keyWrappers, ...(gateway ? { gateway } : {}) },
+        page.secret,
+        page.view,
+        c.req.valid("json"),
+      );
+      return c.json(used, 200);
     },
   );
 

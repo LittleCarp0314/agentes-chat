@@ -620,7 +620,7 @@ async function withTab(run: () => Promise<void>) {
 const connectAiPage = (over: Partial<typeof CONNECT_AI> = {}) =>
   open(viewState("connect_ai", { connectAi: { ...CONNECT_AI, ...BACK, ...over } }), { path: "/v/connect-ai" });
 
-test("a connect_ai page is the app's own Connect an AI: every plan the app offers, and every key but another endpoint", async () => {
+test("a connect_ai page is the app's own Connect an AI: every plan the app offers, and every key with another endpoint", async () => {
   await connectAiPage();
   expect(screen().getByRole("heading", { level: 1, name: "Connect an AI" })).toBeTruthy();
   expect(text()).toContain("Ada, Atlas will think with it.");
@@ -634,8 +634,72 @@ test("a connect_ai page is the app's own Connect an AI: every plan the app offer
   const makers = (await openAiSelect(document.body, "Provider" as "Provedor")).map((o) => o.textContent ?? "");
   expect(makers).toContain("OpenAI");
   expect(makers).toContain("OpenRouter");
-  expect(makers.some((m) => m.startsWith("Other provider"))).toBe(false);
+  expect(makers.some((m) => m.startsWith("Other provider"))).toBe(true);
   await closeAiSelect();
+});
+
+test("a connect_ai page saves another provider's endpoint through the app's own form, on the page's session", async () => {
+  const { state } = await connectAiPage({ agents: ["Ada"] });
+  await click(screen().getByRole("radio", { name: "With an API key" }));
+  const makers = await openAiSelect(document.body, "Provider" as "Provedor");
+  await click(makers.find((m) => m.textContent?.startsWith("Other provider")) as Element);
+  await typeIn(screen().getByLabelText("Name"), "Gateway Norte");
+  await typeIn(screen().getByLabelText("Address"), "https://gw.example.com/v1");
+  await typeIn(document.querySelector("input[type=password]") as Element, "gw-FAKE-key-0000");
+  await click(screen().getByRole("button", { name: "Fetch models" }));
+  expect(calls(state, "views.endpointModels")).toEqual([
+    [{ style: "openai", baseURL: "https://gw.example.com/v1", apiKey: "<typed>" }],
+  ]);
+  await click(screen().getByRole("checkbox", { name: "llama-3-70b" }));
+  await click(screen().getByRole("button", { name: "Save and test" }));
+  expect(calls(state, "views.saveKey")).toEqual([[{ provider: "custom", apiKey: "<typed>", label: "Gateway Norte" }]]);
+  expect(text()).toContain("llama-3-70b · Works, with tools");
+  expect(text()).not.toContain("gw-FAKE-key");
+  await click(screen().getByRole("button", { name: "Done" }));
+  expect(screen().getByRole("heading", { level: 1, name: "AI connected" })).toBeTruthy();
+});
+
+/** One of the person's own plan accounts, signed in and free, as the agent's "Quem pensa" lists it. */
+const OWN_ACCOUNT = {
+  id: "00000000-0000-4000-8000-0000000000a1",
+  kind: "claude_code" as const,
+  label: "Work Claude",
+  named: true,
+  email: "ana@example.com",
+  plan: "max",
+  status: "active" as const,
+  ownerId: "user-ana",
+  ownerName: "Ana Example",
+  mine: true,
+  usedBy: [],
+  usage: null,
+  provider: null,
+  keyHint: null,
+};
+const OWN_KEY = {
+  id: "00000000-0000-4000-8000-0000000000b1",
+  provider: "openai",
+  label: "Team OpenAI",
+  keyHint: "9f2c",
+  createdAt: "2026-11-01T10:00:00.000Z",
+  revokedAt: null,
+};
+
+test("a connect_ai page offers what the person already has first, and one tap uses it", async () => {
+  const have = { accounts: [OWN_ACCOUNT], account: null, canUseOthersPlans: false, keys: [OWN_KEY] };
+  const { state } = await connectAiPage({ agents: ["Ada"], have });
+  expect(text()).toContain("Pick an account already connected here. Ada thinks with it.");
+  expect(text()).toContain("Team OpenAI");
+  await click(screen().getByRole("button", { name: /Work Claude/ }));
+  expect(calls(state, "views.pickHave")).toEqual([[{ account: OWN_ACCOUNT.id }]]);
+  expect(screen().getByRole("heading", { level: 1, name: "AI connected" })).toBeTruthy();
+});
+
+test("a connect_ai page uses a workspace key the person already has", async () => {
+  const have = { accounts: [], account: null, canUseOthersPlans: false, keys: [OWN_KEY] };
+  const { state } = await connectAiPage({ agents: ["Ada"], have });
+  await click(screen().getByRole("button", { name: /Team OpenAI/ }));
+  expect(calls(state, "views.pickHave")).toEqual([[{ credentialId: OWN_KEY.id }]]);
 });
 
 test("a connect_ai page: a key is checked on its save, never shown, then the way back to the chat", async () => {
