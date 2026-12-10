@@ -479,9 +479,34 @@ export const envVars = {
     section: "Agents",
   },
   JEV_CHANNEL: {
-    schema: z.enum(["typesafe", "openai-compatible"]).default("typesafe"),
+    schema: z.enum(["auto", "typesafe", "openai-compatible", "systemone"]).default("auto"),
     description:
-      "Where Jev is called. `typesafe` (default): TypeSafe's own API, or OpenRouter with an OpenRouter key. `openai-compatible`: a provider that only offers `POST /v1/chat/completions`, called through the adapter in `packages/engine/src/jev-compat.ts` with `JEV_COMPAT_*` below. Its probabilities are a chat model's numbers, not calibrated ones: judgments that act on them stay off until `JEV_COMPAT_CALIBRATED` is `on` with a fitted `JEV_COMPAT_CALIBRATION`. Set this back to `typesafe` (or leave it out) to roll the whole thing back.",
+      "Where Jev is called. `auto` (default): the provider the installation's owner added in Settings (ADR 0295), if there is one, else TypeSafe's own API, or OpenRouter with an OpenRouter key. `typesafe`: always TypeSafe's own API (or OpenRouter), whatever the owner added. `openai-compatible`: a provider that only offers `POST /v1/chat/completions`, called through the adapter in `packages/engine/src/jev-compat.ts` with `JEV_COMPAT_*` below. Its probabilities are a chat model's numbers, not calibrated ones: judgments that act on them stay off until `JEV_COMPAT_CALIBRATED` is `on` with a fitted `JEV_COMPAT_CALIBRATION`. `systemone`: the third-party provider named by `JEV_PROVIDER_*` below, or, without them, the one the owner added. Set this to `typesafe` to roll the whole thing back.",
+    section: "Agents",
+  },
+  JEV_PROVIDER_BASE_URL: {
+    schema: z.string().optional(),
+    description:
+      "A third-party provider's address: a server that speaks the same `/v1/systemone` protocol as TypeSafe (Laya's own `laya-serve`, LiteLLM's route). `/v1/systemone` is appended to it. Set with `JEV_PROVIDER_MODEL`; it takes the place of the provider the installation's owner added in Settings.",
+    section: "Agents",
+  },
+  JEV_PROVIDER_MODEL: {
+    schema: z.string().optional(),
+    description:
+      "The model that provider answers with, sent as the request's `model`. Required with `JEV_PROVIDER_BASE_URL`.",
+    section: "Agents",
+  },
+  JEV_PROVIDER_API_KEY: {
+    schema: z.string().optional(),
+    description:
+      "That provider's key, when it wants one (Laya's own server does not). Leave it out to call without a key.",
+    section: "Agents",
+    secret: true,
+  },
+  JEV_PROVIDER_TIMEOUT_MS: {
+    schema: z.coerce.number().int().min(200).max(60_000).default(5000),
+    description:
+      "Timeout for each call to that provider. A local model answers in milliseconds and a remote one in seconds; after this, the next step decides, as without Jev.",
     section: "Agents",
   },
   JEV_COMPAT_BASE_URL: {

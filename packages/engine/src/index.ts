@@ -222,6 +222,7 @@ export * from "./issues";
 export * from "./issues-view";
 export * from "./jev-compat";
 export * from "./jev-key";
+export * from "./jev-providers";
 export * from "./jobs";
 export * from "./judge";
 export * from "./key-line";

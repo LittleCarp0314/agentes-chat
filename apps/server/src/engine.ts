@@ -14,6 +14,7 @@ import {
   AntigravityBrain,
   APP_FAULT_HINT,
   type ArtifactDeps,
+  activeJevProvider,
   agentScopeFromDb,
   approvalsLevelOf,
   asksOf,
@@ -128,6 +129,7 @@ import {
   type IntentWhere,
   type IntentWriter,
   isAgentesCloud,
+  type JevProviderChannel,
   type JobDeps,
   type Judge,
   jevVisionUsable,
@@ -163,6 +165,7 @@ import {
   type SkillDeps,
   type StorageDeps,
   setJevCompat,
+  setJevProvider,
   setLiveExporter,
   settleConnectCards,
   setWorkOrgCap,
@@ -326,13 +329,48 @@ export function buildEngine(o: EngineOptions) {
         }
       : null;
   setJevCompat(compat);
+  // A third-party provider that speaks the same `/v1/systemone` protocol (ADR 0295). The one the environment names
+  // (`JEV_PROVIDER_*`) has the first word; the one the installation's owner added in Settings comes next. Its key is
+  // optional (Laya's own server wants none). The saved one is read from the database, which is asynchronous: the
+  // promise is awaited by the server before it serves (like the saved Jev key), and read again later, so a swap its
+  // owner makes needs no restart. `JEV_CHANNEL=typesafe` pins TypeSafe's own API and ignores both, so one variable
+  // rolls every third-party channel back.
+  const providerOff = config.JEV_CHANNEL === "typesafe";
+  const envProvider =
+    !compat && !providerOff && config.JEV_PROVIDER_BASE_URL && config.JEV_PROVIDER_MODEL
+      ? {
+          baseURL: config.JEV_PROVIDER_BASE_URL,
+          model: config.JEV_PROVIDER_MODEL,
+          apiKey: config.JEV_PROVIDER_API_KEY ?? null,
+          timeoutMs: config.JEV_PROVIDER_TIMEOUT_MS,
+        }
+      : null;
+  const savedProvider = !compat && !providerOff;
+  const readProvider = async (): Promise<JevProviderChannel | null> => {
+    if (envProvider) return envProvider;
+    if (!savedProvider) return null;
+    const saved = await activeJevProvider(db, keyWrappers);
+    return saved
+      ? {
+          baseURL: saved.baseUrl,
+          model: saved.model,
+          apiKey: saved.key,
+          timeoutMs: config.JEV_PROVIDER_TIMEOUT_MS,
+        }
+      : null;
+  };
+  const providerReady = readProvider();
   // The installation's Jev key (ADR 0073): `TYPESAFE_API_KEY`, else the one its owner adds in Settings. On the
-  // compatible channel its own key (`JEV_COMPAT_API_KEY`) is called with when it is set.
+  // compatible channel its own key (`JEV_COMPAT_API_KEY`) is called with when it is set. On the third-party
+  // channel the provider's own key is used, and it may have none at all.
   const jevKey = createJevKey({
     db,
     keyWrapper: adapters.keyWrapper,
     keyWrappers,
     envKey: compat ? (config.JEV_COMPAT_API_KEY ?? config.TYPESAFE_API_KEY) : config.TYPESAFE_API_KEY,
+    // On the third-party channel (ADR 0295) the provider's own key is used, and it may have none at all. The
+    // provider is read again every minute, so a swap its owner makes in Settings is picked up without a restart.
+    provider: readProvider,
     fetch: o.jevFetch,
   });
   // The small model that routes and judges on an organization's keys (ADR 0074): the deployment's own on a
@@ -1142,6 +1180,11 @@ export function buildEngine(o: EngineOptions) {
     talker,
     /** Awaited before the server serves (`ready()`), and the owner's routes read and change it. */
     jevKey,
+    /** The third-party provider Jev is called on (ADR 0295); awaited before the server serves. */
+    jevProviderReady: providerReady.then((provider) => {
+      setJevProvider(provider);
+      return provider;
+    }),
     /** Likewise: the server's GitHub App (ADR 0156). */
     githubApp,
     /** That app and GitHub's REST API, for the poller on a server GitHub's webhook doesn't reach. */
